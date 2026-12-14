@@ -1,0 +1,235 @@
+// Local test of the Worker + D1 engine against the real Kalshi API.
+// node:sqlite stands in for D1 so the SQL is the same SQL.
+import { DatabaseSync } from "node:sqlite";
+import { rmSync } from "node:fs";
+import worker from "./worker.js";
+import { quote, skillFromFutures } from "./pricing.js";
+import { evaluate } from "./model.js";
+import { exitDecision } from "./trading.js";
+
+const DB_FILE = "/tmp/site-engine-test.db";
+try {
+  rmSync(DB_FILE);
+} catch {}
+
+class Stmt {
+  constructor(db, sql, args = []) {
+    this.db = db;
+    this.sql = sql;
+    this.args = args;
+  }
+  bind(...args) {
+    return new Stmt(this.db, this.sql, args);
+  }
+  async all() {
+    const rows = this.db.prepare(this.sql).all(...this.args);
+    return { results: rows.map((row) => ({ ...row })), success: true, meta: {} };
+  }
+  async first() {
+    const row = this.db.prepare(this.sql).get(...this.args);
+    return row ? { ...row } : null;
+  }
+  async run() {
+    const info = this.db.prepare(this.sql).run(...this.args);
+    return { success: true, meta: { changes: Number(info.changes), last_row_id: Number(info.lastInsertRowid) } };
+  }
+}
+
+class D1 {
+  constructor() {
+    this.db = new DatabaseSync(DB_FILE);
+  }
+  prepare(sql) {
+    return new Stmt(this.db, sql);
+  }
+  async exec(text) {
+    this.db.exec(text);
+    return { count: 0, duration: 0 };
+  }
+  async batch(statements) {
+    const out = [];
+    for (const statement of statements) out.push(await statement.run());
+    return out;
+  }
+}
+
+const env = { DB: new D1(), FEED_CACHE_MS: 0, ASSETS: { fetch: async () => new Response("asset", { status: 200 }) } };
+const base = "https://kalshi-tennis-board.test";
+const get = async (path, init) => worker.fetch(new Request(base + path, init), env);
+
+const problems = [];
+const check = (label, ok, detail = "") => {
+  if (!ok) problems.push(`${label}${detail ? `: ${detail}` : ""}`);
+  console.log(`${ok ? "PASS" : "FAIL"} ${label}${detail ? ` — ${detail}` : ""}`);
+};
+
+// ---------------------------------------------------------------- unit checks
+const synthetic = {
+  status: "active",
+  close_time: new Date(Date.now() + 48 * 3600 * 1000).toISOString(),
+  volume: 50,
+  ask: 45,
+  no_ask: 58,
+  mid: 46,
+};
+const bet = evaluate(synthetic, 0.7, 20);
+check("evaluate makes a YES bet when the model beats the ask", Boolean(bet) && bet.side === "yes" && bet.edge > 0.07, JSON.stringify(bet));
+check("evaluate sizes the bet under the 5% cap", Boolean(bet) && bet.cost + bet.fee <= 20 * 0.05 + 0.02, bet ? `${bet.cost + bet.fee}` : "none");
+check("evaluate rejects a low edge", evaluate({ ...synthetic, ask: 69 }, 0.7, 20) === null);
+const closed = evaluate({ ...synthetic, close_time: new Date(Date.now() + 3600 * 1000).toISOString() }, 0.7, 20);
+check("evaluate rejects a market that closes in under 4h", closed === null);
+
+const skills = skillFromFutures([
+  { player: "A", tour: "ATP", event_title: "T", mid: 30 },
+  { player: "B", tour: "ATP", event_title: "T", mid: 20 },
+  { player: "C", tour: "ATP", event_title: "T", mid: 10 },
+]);
+check(
+  "futures strength is centered around zero",
+  Math.abs([...skills.skills.values()].reduce((s, v) => s + v, 0)) < 1e-9,
+  `${[...skills.skills.values()]}`
+);
+
+// ------------------------------------------------------------- exit checks
+const position = { side: "yes", price: 0.3, contracts: 10, cost: 3, fee: 0 };
+const sold = exitDecision(position, { bid: 60, ask: 62 }, 0.62);
+check(
+  "take profit sells when the edge has gone",
+  sold.sell === true && sold.reason === "take profit" && sold.ret > 0.9,
+  JSON.stringify(sold)
+);
+const kept = exitDecision(position, { bid: 60, ask: 62 }, 0.78);
+check("a bet with 5c or more of edge is held, not sold", kept.sell === false && kept.edgeNow >= 0.05, JSON.stringify(kept));
+const stopped = exitDecision(position, { bid: 15, ask: 17 }, 0.3);
+check(
+  "stop loss sells a losing bet",
+  stopped.sell === true && stopped.reason === "stop loss" && stopped.ret <= -0.4,
+  JSON.stringify(stopped)
+);
+const noSide = exitDecision({ side: "no", price: 0.4, contracts: 5, cost: 2, fee: 0 }, { bid: 55, ask: 60 }, 0.25);
+check("a NO position exits at the NO bid", noSide.cents === 40, String(noSide.cents));
+
+// --------------------------------------------------------------- live checks
+// Warm a few real cycles first: the engine seeds Elo from settled results before
+// it can price a match, a few series per step.
+const forceCycle = async () => {
+  try {
+    env.DB.db.prepare("UPDATE settings SET value = '0' WHERE key = 'last_cycle_ts'").run();
+  } catch {}
+  return (await get("/api/live")).json();
+};
+for (let i = 0; i < 4; i += 1) await forceCycle();
+
+const liveRes = await get("/api/live");
+const live = await liveRes.json();
+check("/api/live answers 200", liveRes.status === 200, String(liveRes.status));
+check("/api/live reports no fatal error", !live.error, live.error || "");
+console.log(
+  `live counts: ${live.counts.match_markets} markets, ${live.counts.match_events} matches, ` +
+    `${live.counts.series_total} series, ${live.counts.series_fresh} fresh, ${live.counts.futures_markets} futures, ` +
+    `${live.counts.rated_players} rated players`
+);
+if (live.errors && live.errors.length) console.log("live errors:", live.errors.slice(0, 3));
+const priced = (live.matches || []).filter((row) => row.model_prob !== null);
+check("the live feed prices match markets with the engine model", priced.length > 0, `${priced.length} priced`);
+check(
+  "every priced row carries a probability between 0 and 1",
+  priced.every((row) => row.model_prob > 0 && row.model_prob < 1 && row.ticker),
+  ""
+);
+const sample = priced[0];
+if (sample) {
+  console.log(
+    `sample: ${sample.event_title} | ${sample.player} bid ${sample.bid} ask ${sample.ask} mid ${sample.mid} model ${(sample.model_prob * 100).toFixed(1)}%`
+  );
+  const mirrored = (live.matches || []).filter(
+    (row) => row.event_ticker === sample.event_ticker && row.player !== sample.player
+  );
+  if (mirrored.length) {
+    check(
+      "the two sides of one match add up to 100%",
+      Math.abs(sample.model_prob + mirrored[0].model_prob - 1) < 0.002,
+      `${sample.model_prob} + ${mirrored[0].model_prob}`
+    );
+  }
+  const fromRaw = quote({
+    ticker: sample.ticker,
+    yes_bid_dollars: sample.bid === null ? null : String(sample.bid / 100),
+    yes_ask_dollars: sample.ask === null ? null : String(sample.ask / 100),
+    status: sample.status,
+    close_time: sample.close_time,
+  });
+  check("quote() returns the same mid as the feed", fromRaw.mid === sample.mid, `${fromRaw.mid} vs ${sample.mid}`);
+}
+
+const stateRes = await get("/api/state");
+const state = await stateRes.json();
+check("/api/state answers 200", stateRes.status === 200, String(stateRes.status));
+check("/api/state has a bankroll", Boolean(state.bankroll) && typeof state.bankroll.equity === "number", JSON.stringify(state.bankroll));
+check(
+  "the dashboard counts equal the live feed counts",
+  state.bot.open_markets === live.counts.match_markets && state.bot.open_events === live.counts.match_events,
+  `${state.bot.open_markets}/${state.bot.open_events} vs ${live.counts.match_markets}/${live.counts.match_events}`
+);
+check(
+  "equity equals cash plus open bet value",
+  Math.abs(state.bankroll.equity - (state.bankroll.cash + state.bankroll.exposure + state.bankroll.unrealized)) < 0.02,
+  `${state.bankroll.equity} vs ${state.bankroll.cash} + ${state.bankroll.exposure} + ${state.bankroll.unrealized}`
+);
+check("the model priced markets into the prediction table", state.learning.tracked_markets > 0, String(state.learning.tracked_markets));
+check(
+  "the dashboard shows how much of the feed is priced",
+  state.bot.priced_markets > 0 &&
+    state.bot.priced_markets + state.bot.unrated_markets + state.bot.doubles_markets === state.bot.open_markets &&
+    state.bot.coverage > 0 &&
+    state.bot.coverage <= 1,
+  `${state.bot.priced_markets} priced + ${state.bot.unrated_markets} unrated + ${state.bot.doubles_markets} doubles = ${state.bot.open_markets} (${state.bot.coverage})`
+);
+check(
+  "the dashboard shows the Elo seed progress",
+  state.bot.seed_total > 0 && state.bot.seed_done >= 0,
+  `${state.bot.seed_done} of ${state.bot.seed_total} series`
+);
+check("the dashboard watchlist shows priced markets", state.watchlist.length > 0, `${state.watchlist.length} rows`);
+check("every open bet respects the edge rule", state.open_bets.every((bet) => bet.edge >= 0.07 && bet.price >= 0.1 && bet.price <= 0.85), JSON.stringify(state.open_bets.map((bet) => bet.edge)));
+check("no more than 5 open bets", state.bankroll.open_bets <= 5, String(state.bankroll.open_bets));
+check(
+  "at most one bet per match",
+  new Set(state.open_bets.map((bet) => bet.event_ticker)).size === state.open_bets.length,
+  JSON.stringify(state.open_bets.map((bet) => bet.event_ticker))
+);
+const pricedWatch = state.watchlist[0];
+if (pricedWatch) {
+  const row = (live.matches || []).find((match) => match.ticker === pricedWatch.market_ticker);
+  check(
+    "the model price in the dashboard equals the live feed price",
+    row && Math.abs(row.model_prob - pricedWatch.model_prob) < 0.02,
+    row ? `${row.model_prob} vs ${pricedWatch.model_prob}` : "market left the feed"
+  );
+}
+check("the dashboard has an equity curve", state.equity_curve.length > 0, String(state.equity_curve.length));
+console.log(
+  `state: equity $${state.bankroll.equity} cash $${state.bankroll.cash} tracked ${state.learning.tracked_markets} beta ${state.learning.beta}`
+);
+if (state.bot.last_error) console.log("bot last_error:", state.bot.last_error);
+
+const health = await (await get("/api/health")).json();
+check("/api/health reports a fresh cycle", health.ok === true, JSON.stringify(health));
+
+const tickRes = await get("/api/tick");
+const tick = await tickRes.json();
+check(
+  "/api/tick runs a step for an external pinger",
+  tickRes.status === 200 && typeof tick.match_markets === "number" && typeof tick.priced_markets === "number",
+  JSON.stringify(tick).slice(0, 160)
+);
+
+const csv = await get("/api/export/predictions.csv");
+const text = await csv.text();
+check("the predictions CSV downloads", csv.status === 200 && text.split("\n").length > 1, `${text.split("\n").length} lines`);
+
+const board = await get("/board.html");
+check("board.html is served from the assets", board.status === 200, String(board.status));
+
+console.log(problems.length ? `\n${problems.length} FAILED` : "\nALL CHECKS PASSED");
+process.exit(problems.length ? 1 : 0);

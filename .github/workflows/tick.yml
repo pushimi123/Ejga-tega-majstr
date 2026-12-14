@@ -1,0 +1,28 @@
+name: bot tick
+
+# The site has no cron of its own, so this schedule calls the Worker every 5
+# minutes. One call runs one engine step: fresh prices, one history seed, one
+# round of paper bets, and any take profit or stop loss. The second call reads
+# one archive file and the tennis news for the extra data signals.
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: bot-tick
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Run one engine step on the published site
+        run: |
+          curl -sS --max-time 150 -w "\nHTTP %{http_code}\n" \
+            "https://kalshi-tennis-board-zyqsta.freebuff.site/api/tick" | tee tick.json
+      - name: Read one extra-data file
+        run: |
+          curl -sS --max-time 150 -w "\nHTTP %{http_code}\n" \
+            "https://kalshi-tennis-board-zyqsta.freebuff.site/api/enrich" | tee enrich.json

@@ -1,0 +1,5 @@
+{
+  "name": "Tennis Paper Bot",
+  "description": "Paper-trading bot for Kalshi ATP and WTA tennis markets with live pricing, Elo ratings, and performance tracking.",
+  "requestFramePermissions": []
+}
