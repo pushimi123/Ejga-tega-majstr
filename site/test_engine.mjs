@@ -3,7 +3,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { rmSync } from "node:fs";
 import worker from "./worker.js";
-import { findArbitrageOpportunities, marketMomentum } from "./arbitrage.js";
+import { findArbitrageOpportunities, findHedgeOpportunities, marketMomentum } from "./arbitrage.js";
 import { liveMatchPricing } from "./live_scores.js";
 import { quote, skillFromFutures, tierK } from "./pricing.js";
 import { evaluate } from "./model.js";
@@ -76,20 +76,24 @@ const synthetic = {
   mid: 46,
 };
 const bet = evaluate(synthetic, 0.7, 20);
-check("evaluate makes a YES bet when the model beats the ask", Boolean(bet) && bet.side === "yes" && bet.edge >= 0.07, JSON.stringify(bet));
-check("evaluate sizes the bet under the 2.5% cap", Boolean(bet) && bet.cost + bet.fee <= 20 * 0.025 + 0.03, bet ? `${bet.cost + bet.fee}` : "none");
+check("evaluate makes a YES bet when the model beats the ask", Boolean(bet) && bet.side === "yes" && bet.edge >= 0.03, JSON.stringify(bet));
+check("evaluate sizes the bet under the 3.3% cap", Boolean(bet) && bet.cost + bet.fee <= 20 * 0.033 + 0.03, bet ? `${bet.cost + bet.fee}` : "none");
 check("evaluate rejects a low edge", evaluate({ ...synthetic, ask: 69 }, 0.7, 20) === null);
-check("evaluate rejects when fee erodes edge below 7c", evaluate({ ...synthetic, ask: 62 }, 0.7, 20) === null);
-check("evaluate rejects wide bid-ask spreads (>10c)", evaluate({ ...synthetic, bid: 30, ask: 45, no_ask: 70 }, 0.7, 20) === null);
+check("evaluate rejects when fee erodes edge below 3c", evaluate({ ...synthetic, ask: 66 }, 0.7, 20) === null);
+check("evaluate rejects wide bid-ask spreads (>15c)", evaluate({ ...synthetic, bid: 25, ask: 45, no_ask: 70 }, 0.7, 20) === null);
 check("tierK scales K-factor down for Challenger and ITF", tierK("KXITFMATCH") < tierK("KXATPCHALLENGERMATCH") && tierK("KXATPCHALLENGERMATCH") < tierK("KXATPMATCH"));
-const closed = evaluate({ ...synthetic, close_time: new Date(Date.now() + 3600 * 1000).toISOString() }, 0.7, 20);
-check("evaluate rejects a market that closes in under 4h", closed === null);
-const livePlay = evaluate({ ...synthetic, match_state: "in", close_time: new Date(Date.now() + 3600 * 1000).toISOString() }, 0.7, 20);
-check("evaluate allows live in-play bets even under 4h to close", Boolean(livePlay) && livePlay.strategy === "live");
+const closed = evaluate({ ...synthetic, close_time: new Date(Date.now() + 15 * 60 * 1000).toISOString() }, 0.7, 20);
+check("evaluate rejects a market that closes in under 30m", closed === null);
+const preMatch1h = evaluate({ ...synthetic, close_time: new Date(Date.now() + 60 * 60 * 1000).toISOString() }, 0.7, 20);
+check("evaluate allows pre-match bets 1h before close", Boolean(preMatch1h));
+const livePlay = evaluate({ ...synthetic, match_state: "in", close_time: new Date(Date.now() + 15 * 60 * 1000).toISOString() }, 0.7, 20);
+check("evaluate allows live in-play bets even under 30m to close", Boolean(livePlay) && livePlay.strategy === "live");
 const walkoverBlocked = evaluate({ ...synthetic, walkover: true }, 0.7, 20);
 check("evaluate blocks directional bets on walkover-flagged matches", walkoverBlocked === null);
+const sureLock = evaluate({ ...synthetic, ask: 93, no_ask: 9 }, 0.96, 20);
+check("evaluate captures high-probability sure-lock bets up to 97c", Boolean(sureLock) && sureLock.strategy === "lock", JSON.stringify(sureLock));
 const latencyArb = evaluate({ ...synthetic, ask: 90, no_ask: 12, match_state: "post" }, 0.995, 20);
-check("evaluate allows post-match latency arb up to 95c", Boolean(latencyArb) && latencyArb.strategy === "latency");
+check("evaluate allows post-match latency arb up to 97c", Boolean(latencyArb) && latencyArb.strategy === "latency");
 
 // Live score, walkover, and retirement pricing checks
 const liveComp = {
@@ -122,6 +126,23 @@ const arbGroups = new Map([
 ]);
 const arbs = findArbitrageOpportunities(arbGroups, 20, 20);
 check("findArbitrageOpportunities detects cross-market dual_yes arb", arbs.length === 1 && arbs[0].kind === "dual_yes" && arbs[0].profit > 0, JSON.stringify(arbs[0]));
+const sameArbGroups = new Map([
+  ["EV-SAME", [{ ticker: "M-SAME", event_ticker: "EV-SAME", player: "Player One", tour: "ATP", status: "active", ask: 46, no_ask: 48 }]],
+]);
+const sameArbs = findArbitrageOpportunities(sameArbGroups, 20, 20);
+check("findArbitrageOpportunities detects same-ticker YES+NO arb", sameArbs.length === 1 && sameArbs[0].kind === "same_yes_no" && sameArbs[0].profit > 0, JSON.stringify(sameArbs[0]));
+const hedgeGroups = new Map([
+  ["EV-HEDGE", [
+    { ticker: "M-H1", event_ticker: "EV-HEDGE", player: "Player One", tour: "ATP", status: "active", ask: 55, no_ask: 46 },
+    { ticker: "M-H2", event_ticker: "EV-HEDGE", player: "Player Two", tour: "ATP", status: "active", ask: 48, no_ask: 55 },
+  ]],
+]);
+const hedges = findHedgeOpportunities(
+  [{ id: 1, event_ticker: "EV-HEDGE", market_ticker: "M-H1", side: "yes", contracts: 2, cost: 0.8, fee: 0.04, strategy: "model" }],
+  hedgeGroups,
+  20
+);
+check("findHedgeOpportunities locks guaranteed profit on existing open bets", hedges.length > 0 && hedges[0].profit > 0, JSON.stringify(hedges[0]));
 const mom = marketMomentum({ mid: 58, prev_price: 50, bid_size: 120, ask_size: 20 }, { mid: 52 });
 check("marketMomentum scores positive steam + bid imbalance", mom.adjust > 0 && mom.priceDelta === 6, JSON.stringify(mom));
 const sig = skillAdjustment({ rank: 12, form: "WWWLW", fatigue: 2, injury: false }, null, { rank: 65 });
@@ -239,8 +260,15 @@ check(
   `${state.bot.seed_done} of ${state.bot.seed_total} series`
 );
 check("the dashboard watchlist shows priced markets", state.watchlist.length > 0, `${state.watchlist.length} rows`);
-check("every open bet respects the edge rule", state.open_bets.every((bet) => bet.edge >= 0.07 && bet.price >= 0.1 && bet.price <= 0.85), JSON.stringify(state.open_bets.map((bet) => bet.edge)));
-check("no more than 50 open bets", state.bankroll.open_bets <= 50, String(state.bankroll.open_bets));
+check(
+  "every open bet respects the edge rule",
+  state.open_bets.every((bet) => {
+    const minReq = bet.strategy === "arb" ? 0.001 : bet.strategy === "lock" || bet.strategy === "latency" ? 0.01 : 0.03;
+    return bet.edge >= minReq && bet.price >= 0.04 && bet.price <= 0.97;
+  }),
+  JSON.stringify(state.open_bets.map((bet) => ({ strategy: bet.strategy, edge: bet.edge, price: bet.price })))
+);
+check("no more than 30 open bets", state.bankroll.open_bets <= 30, String(state.bankroll.open_bets));
 const directionalBets = state.open_bets.filter((bet) => bet.strategy !== "arb");
 check(
   "at most one directional bet per match",

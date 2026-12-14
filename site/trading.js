@@ -1,6 +1,6 @@
 // Paper trading: mark open bets, sell them on a stop or a take profit, store
 // predictions, pick bets, snapshot equity.
-import { findArbitrageOpportunities } from "./arbitrage.js";
+import { findArbitrageOpportunities, findHedgeOpportunities } from "./arbitrage.js";
 import { BETA_DEFAULT, HOLD_EDGE, MAX_OPEN_BETS, STOP_LOSS_RETURN, TAKE_PROFIT_RETURN } from "./config.js";
 import { all, cashBalance, log, realizedPnl, round, run } from "./db.js";
 import { evaluate, sigmoid } from "./model.js";
@@ -176,27 +176,92 @@ export async function fitBeta(env) {
 
 export async function tradeArb(env, data, stamp) {
   const open = await openBetValue(env, data);
-  if (open.count >= MAX_OPEN_BETS - 1) return 0;
+  if (open.count >= MAX_OPEN_BETS) return 0;
+  const openBets = await all(env, "SELECT * FROM bets WHERE status = 'open'");
   const usedEvents = new Set((await all(env, "SELECT DISTINCT event_ticker FROM bets")).map((row) => row.event_ticker));
-  const groups = new Map();
+  const allGroups = new Map();
+  const unusedGroups = new Map();
   for (const row of data.matches || []) {
-    if (!row.event_ticker || usedEvents.has(row.event_ticker)) continue;
-    if (!groups.has(row.event_ticker)) groups.set(row.event_ticker, []);
-    groups.get(row.event_ticker).push(row);
+    if (!row.event_ticker) continue;
+    if (!allGroups.has(row.event_ticker)) allGroups.set(row.event_ticker, []);
+    allGroups.get(row.event_ticker).push(row);
+    if (!usedEvents.has(row.event_ticker)) {
+      if (!unusedGroups.has(row.event_ticker)) unusedGroups.set(row.event_ticker, []);
+      unusedGroups.get(row.event_ticker).push(row);
+    }
   }
+
   let cash = await cashBalance(env);
   let equity = round(cash + open.value, 4);
-  const opportunities = findArbitrageOpportunities(groups, equity, cash);
   let placed = 0;
   let count = open.count;
 
+  // 1) Dynamic hedge-lock arbitrage on existing open directional bets
+  const hedges = findHedgeOpportunities(openBets, allGroups, cash);
+  const hedgedIds = new Set();
+  for (const h of hedges) {
+    if (count >= MAX_OPEN_BETS) break;
+    if (hedgedIds.has(h.bet.id)) continue;
+    const debit = round(h.cost + h.fee, 4);
+    if (debit > cash) continue;
+    const arbGroup = `${h.bet.event_ticker}|hedge`;
+    const price = h.ask / 100;
+    const title = h.row.event_title || h.bet.event_title || h.bet.event_ticker;
+    const inserted = await run(
+      env,
+      `INSERT OR IGNORE INTO bets(created_at, event_ticker, market_ticker, tour, event_title, player,
+          side, price, contracts, cost, fee, model_prob, edge, status, strategy, arb_group)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 'arb', ?)`,
+      [
+        stamp,
+        h.bet.event_ticker,
+        h.row.ticker,
+        h.row.tour,
+        title,
+        h.row.player,
+        h.side,
+        price,
+        h.contracts,
+        h.cost,
+        h.fee,
+        h.row.model_prob ?? 0.5,
+        h.roi,
+        arbGroup,
+      ]
+    );
+    if (inserted && inserted.meta && inserted.meta.changes) {
+      await run(env, "UPDATE bets SET strategy = 'arb', arb_group = ? WHERE id = ?", [arbGroup, h.bet.id]);
+      cash = round(cash - debit, 4);
+      await run(env, "INSERT INTO ledger(ts, kind, amount, balance, note) VALUES (?, 'bet', ?, ?, ?)", [
+        stamp,
+        -debit,
+        cash,
+        `HEDGE ${h.side.toUpperCase()} ${h.contracts}x ${h.row.player} @ ${price.toFixed(2)}`,
+      ]);
+      await log(
+        env,
+        "bet",
+        `HEDGE LOCK ${title}: ${h.side.toUpperCase()} ${h.contracts}x ${h.row.player} @ ${Math.round(
+          h.ask
+        )}c | locked +$${h.profit.toFixed(2)} (${(h.roi * 100).toFixed(1)}% ROI) | balance $${cash.toFixed(2)}`,
+        stamp
+      );
+      hedgedIds.add(h.bet.id);
+      count += 1;
+      equity = round(cash + (await openBetValue(env, data)).value, 4);
+      placed += 1;
+    }
+  }
+
+  // 2) New paired structural arbitrage (same_yes_no, dual_yes, dual_no)
+  const opportunities = findArbitrageOpportunities(unusedGroups, equity, cash);
   for (const arb of opportunities) {
     if (count + 2 > MAX_OPEN_BETS) break;
     if (usedEvents.has(arb.eventTicker)) continue;
     if (arb.totalCost > cash) continue;
     const arbGroup = `${arb.eventTicker}|${arb.kind}`;
     const title = arb.legs[0].row.event_title || arb.eventTicker;
-    let legsPlaced = 0;
+    const legRecords = [];
     for (const leg of arb.legs) {
       const price = leg.ask / 100;
       const inserted = await run(
@@ -222,28 +287,40 @@ export async function tradeArb(env, data, stamp) {
         ]
       );
       if (inserted && inserted.meta && inserted.meta.changes) {
-        const debit = round(leg.cost + leg.fee, 4);
-        cash = round(cash - debit, 4);
-        await run(env, "INSERT INTO ledger(ts, kind, amount, balance, note) VALUES (?, 'bet', ?, ?, ?)", [
-          stamp,
-          -debit,
-          cash,
-          `ARB ${leg.side.toUpperCase()} ${arb.contracts}x ${leg.row.player} @ ${price.toFixed(2)}`,
-        ]);
-        legsPlaced += 1;
+        legRecords.push({
+          id: inserted.meta.last_row_id,
+          leg,
+          price,
+          debit: round(leg.cost + leg.fee, 4),
+        });
       }
     }
-    if (legsPlaced === 2) {
+    if (legRecords.length === 2) {
+      for (const rec of legRecords) {
+        cash = round(cash - rec.debit, 4);
+        await run(env, "INSERT INTO ledger(ts, kind, amount, balance, note) VALUES (?, 'bet', ?, ?, ?)", [
+          stamp,
+          -rec.debit,
+          cash,
+          `ARB ${rec.leg.side.toUpperCase()} ${arb.contracts}x ${rec.leg.row.player} @ ${rec.price.toFixed(2)}`,
+        ]);
+      }
       await log(
         env,
         "bet",
-        `ARB ${title}: ${arb.kind} ${arb.contracts}x @ ${(arb.totalCost / arb.contracts * 100).toFixed(1)}c/pair | locked +$${arb.profit.toFixed(2)} (${(arb.roi * 100).toFixed(1)}% ROI) | balance $${cash.toFixed(2)}`,
+        `ARB ${title}: ${arb.kind} ${arb.contracts}x @ ${((arb.totalCost / arb.contracts) * 100).toFixed(
+          1
+        )}c/pair | locked +$${arb.profit.toFixed(2)} (${(arb.roi * 100).toFixed(1)}% ROI) | balance $${cash.toFixed(2)}`,
         stamp
       );
       usedEvents.add(arb.eventTicker);
       count += 2;
       equity = round(cash + (await openBetValue(env, data)).value, 4);
       placed += 2;
+    } else {
+      for (const rec of legRecords) {
+        await run(env, "DELETE FROM bets WHERE id = ?", [rec.id]);
+      }
     }
   }
   return placed;

@@ -11,17 +11,17 @@ const envNum = (name, fallback) => {
 export const KALSHI_ENV = (envVal("KALSHI_ENV") || "prod").toLowerCase();
 export const STARTING_BANKROLL = envNum("STARTING_BANKROLL", 20.0);
 
-export const MIN_EDGE = envNum("MIN_EDGE", 0.07);
-export const MIN_PRICE = envNum("MIN_PRICE", 0.1);
-export const MAX_PRICE = envNum("MAX_PRICE", 0.85);
+export const MIN_EDGE = 0.03;
+export const MIN_PRICE = 0.04;
+export const MAX_PRICE = 0.96;
 export const KELLY_FRACTION = envNum("KELLY_FRACTION", 0.25);
-export const MAX_STAKE_FRACTION = envNum("MAX_STAKE_FRACTION", 0.025);
+export const MAX_STAKE_FRACTION = 0.033;
 export const MIN_STAKE = envNum("MIN_STAKE", 0.25);
-export const MAX_OPEN_BETS = envNum("MAX_OPEN_BETS", 50);
-export const MAX_SPREAD_CENTS = envNum("MAX_SPREAD_CENTS", 10);
-export const MIN_ARB_EDGE = envNum("MIN_ARB_EDGE", 0.01);
-export const MAX_ARB_STAKE_FRACTION = envNum("MAX_ARB_STAKE_FRACTION", 0.08);
-export const MIN_MINUTES_TO_CLOSE = envNum("MIN_MINUTES_TO_CLOSE", 240);
+export const MAX_OPEN_BETS = 30;
+export const MAX_SPREAD_CENTS = 15;
+export const MIN_ARB_EDGE = 0.001;
+export const MAX_ARB_STAKE_FRACTION = 0.08;
+export const MIN_MINUTES_TO_CLOSE = 30;
 export const MIN_VOLUME_CONTRACTS = 1;
 
 // Exit rules: a paper position is sold before the result when it hits a stop,

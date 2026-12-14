@@ -7,7 +7,7 @@ import { LOG_KEEP, STARTING_BANKROLL } from "./config.js";
 export const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, kind TEXT NOT NULL, amount REAL NOT NULL, balance REAL NOT NULL, note TEXT)",
-  "CREATE TABLE IF NOT EXISTS bets (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, event_ticker TEXT NOT NULL, market_ticker TEXT NOT NULL UNIQUE, tour TEXT, event_title TEXT, player TEXT, side TEXT NOT NULL, price REAL NOT NULL, contracts REAL NOT NULL, cost REAL NOT NULL, fee REAL NOT NULL DEFAULT 0, model_prob REAL, edge REAL, status TEXT NOT NULL DEFAULT 'open', payout REAL, pnl REAL, settled_at TEXT)",
+  "CREATE TABLE IF NOT EXISTS bets (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, event_ticker TEXT NOT NULL, market_ticker TEXT NOT NULL, tour TEXT, event_title TEXT, player TEXT, side TEXT NOT NULL, price REAL NOT NULL, contracts REAL NOT NULL, cost REAL NOT NULL, fee REAL NOT NULL DEFAULT 0, model_prob REAL, edge REAL, status TEXT NOT NULL DEFAULT 'open', payout REAL, pnl REAL, settled_at TEXT, UNIQUE(market_ticker, side))",
   "CREATE TABLE IF NOT EXISTS predictions (market_ticker TEXT PRIMARY KEY, event_ticker TEXT NOT NULL, tour TEXT, event_title TEXT, player TEXT, opponent TEXT, side_skill_diff REAL, model_prob REAL, market_price REAL, close_time TEXT, updated_at TEXT, outcome INTEGER, resolved_at TEXT)",
   "CREATE TABLE IF NOT EXISTS elo (player_key TEXT NOT NULL, player TEXT NOT NULL, tour TEXT NOT NULL, rating REAL NOT NULL, matches INTEGER NOT NULL DEFAULT 0, updated_at TEXT, PRIMARY KEY (player_key, tour))",
   "CREATE TABLE IF NOT EXISTS elo_surface (player_key TEXT NOT NULL, tour TEXT NOT NULL, surface TEXT NOT NULL, rating REAL NOT NULL, matches INTEGER NOT NULL DEFAULT 0, updated_at TEXT, PRIMARY KEY (player_key, tour, surface))",
@@ -66,6 +66,23 @@ export async function ensureSchema(env) {
     } catch {
       // The column is already there.
     }
+  }
+  try {
+    const tbl = await one(env, "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'bets'");
+    if (tbl && tbl.sql && tbl.sql.includes("market_ticker TEXT NOT NULL UNIQUE")) {
+      await env.DB.batch([
+        env.DB.prepare("ALTER TABLE bets RENAME TO bets_old"),
+        env.DB.prepare(SCHEMA[2]),
+        env.DB.prepare("ALTER TABLE bets ADD COLUMN strategy TEXT DEFAULT 'model'"),
+        env.DB.prepare("ALTER TABLE bets ADD COLUMN arb_group TEXT"),
+        env.DB.prepare(
+          "INSERT INTO bets(id, created_at, event_ticker, market_ticker, tour, event_title, player, side, price, contracts, cost, fee, model_prob, edge, status, payout, pnl, settled_at, strategy, arb_group) SELECT id, created_at, event_ticker, market_ticker, tour, event_title, player, side, price, contracts, cost, fee, model_prob, edge, status, payout, pnl, settled_at, COALESCE(strategy, 'model'), arb_group FROM bets_old"
+        ),
+        env.DB.prepare("DROP TABLE bets_old"),
+      ]);
+    }
+  } catch {
+    // Migration already applied or unsupported.
   }
   schemaReady = true;
 }

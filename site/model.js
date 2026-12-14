@@ -215,13 +215,15 @@ export function evaluate(row, modelProb, equity) {
     if (side === "yes" && row.bid !== undefined && (row.bid === null || ask - row.bid > MAX_SPREAD_CENTS)) continue;
     if (side === "no" && row.ask !== undefined && (row.ask === null || ask - (100 - row.ask) > MAX_SPREAD_CENTS)) continue;
     const price = ask / 100;
-    const maxPrice = isFinal && prob >= 0.98 ? 0.95 : MAX_PRICE;
+    const isSureLock = prob >= 0.92;
+    const maxPrice = isFinal || isSureLock ? 0.97 : MAX_PRICE;
     if (!(price >= MIN_PRICE && price <= maxPrice)) continue;
+    const minEdgeReq = isSureLock ? 0.01 : MIN_EDGE;
     const unitFee = 0.07 * price * (1 - price);
     const effPrice = price + unitFee;
-    if (prob - effPrice < MIN_EDGE) continue;
+    if (prob - effPrice < minEdgeReq) continue;
     const kelly = effPrice < 1 ? (prob - effPrice) / (1 - effPrice) : 0;
-    const maxFrac = isFinal && prob >= 0.98 ? MAX_ARB_STAKE_FRACTION : MAX_STAKE_FRACTION;
+    const maxFrac = isFinal || isSureLock ? MAX_ARB_STAKE_FRACTION : MAX_STAKE_FRACTION;
     let stake = equity * Math.min(Math.max(kelly, 0) * KELLY_FRACTION, maxFrac);
     stake = Math.min(stake, equity);
     let contracts = price > 0 ? Math.floor(stake / price) : 1;
@@ -235,7 +237,7 @@ export function evaluate(row, modelProb, equity) {
     const cost = round(contracts * price, 4);
     const fee = round(feeCents(ask, contracts) / 100, 4);
     const edge = round(prob - (cost + fee) / contracts, 4);
-    if (edge < MIN_EDGE) continue;
+    if (edge < minEdgeReq) continue;
     if (best && edge <= best.edge) continue;
     best = {
       side,
@@ -247,7 +249,7 @@ export function evaluate(row, modelProb, equity) {
       model_prob: prob,
       edge,
       kelly: round(kelly, 4),
-      strategy: isFinal ? "latency" : isLive ? "live" : "model",
+      strategy: isFinal ? "latency" : isLive ? "live" : isSureLock ? "lock" : "model",
     };
   }
   return best;
