@@ -91,30 +91,39 @@ async function updateElo(env, eventTicker, markets, stamp) {
   await log(env, "info", `Elo updated: ${winners[0]} beat ${losers[0]} (${tour}${surface ? ` · ${surface}` : ""})`, stamp);
 }
 
+const settleCheckCooldown = new Map();
+const UNRESOLVED_COOLDOWN_SEC = 300;
+
 export async function settle(env, kalshi, data, stamp) {
   const openBets = await all(env, "SELECT * FROM bets WHERE status = 'open'");
   const openEvents = new Set((data?.matches || []).map((row) => row.event_ticker).filter(Boolean));
-  const due = await all(
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  const dueClosed = await all(
     env,
-    `SELECT DISTINCT event_ticker FROM predictions
-     WHERE outcome IS NULL
-       AND ((match_time IS NOT NULL AND match_time < ?) OR (close_time IS NOT NULL AND close_time < ?))
-     LIMIT 20`,
-    [stamp, stamp]
+    "SELECT DISTINCT event_ticker FROM predictions WHERE outcome IS NULL AND close_time IS NOT NULL AND close_time < ? LIMIT 20",
+    [stamp]
   );
-  // Also catch finished matches whose event left the open Kalshi feed before close_time.
+  // Catch finished matches whose event left the open Kalshi feed before Kalshi close_time.
   const unresolved = await all(
     env,
-    "SELECT DISTINCT event_ticker FROM predictions WHERE outcome IS NULL LIMIT 40"
+    "SELECT DISTINCT event_ticker FROM predictions WHERE outcome IS NULL LIMIT 80"
   );
   const vanished = unresolved
     .map((row) => row.event_ticker)
     .filter((ticker) => ticker && !openEvents.has(ticker));
+
+  const eligible = (ticker) => {
+    const last = settleCheckCooldown.get(ticker);
+    return !last || nowSec - last >= UNRESOLVED_COOLDOWN_SEC;
+  };
+
+  const openBetEvents = [...new Set(openBets.map((bet) => bet.event_ticker))].filter(Boolean);
   const events = [
     ...new Set([
-      ...openBets.map((bet) => bet.event_ticker),
-      ...vanished,
-      ...due.map((row) => row.event_ticker),
+      ...openBetEvents,
+      ...vanished.filter(eligible),
+      ...dueClosed.map((row) => row.event_ticker).filter(eligible),
     ]),
   ]
     .filter(Boolean)
@@ -132,10 +141,12 @@ export async function settle(env, kalshi, data, stamp) {
       continue;
     }
     const results = new Map(markets.map((market) => [market.ticker, (market.result || "").toLowerCase()]));
+    let anyFinalResult = false;
     for (const bet of openBets) {
       if (bet.event_ticker !== eventTicker) continue;
       const result = results.get(bet.market_ticker);
       if (result !== "yes" && result !== "no") continue;
+      anyFinalResult = true;
       const payout = result === bet.side ? Number(bet.contracts) : 0;
       const pnl = round(payout - bet.cost - bet.fee, 4);
       await run(env, "UPDATE bets SET status = 'settled', payout = ?, pnl = ?, settled_at = ? WHERE id = ?", [
@@ -164,13 +175,19 @@ export async function settle(env, kalshi, data, stamp) {
     for (const market of markets) {
       const result = results.get(market.ticker);
       if (result !== "yes" && result !== "no") continue;
+      anyFinalResult = true;
       await run(
         env,
         "UPDATE predictions SET outcome = ?, resolved_at = ? WHERE market_ticker = ? AND outcome IS NULL",
         [result === "yes" ? 1 : 0, stamp, market.ticker]
       );
     }
-    await updateElo(env, eventTicker, markets, stamp);
+    if (anyFinalResult) {
+      settleCheckCooldown.delete(eventTicker);
+      await updateElo(env, eventTicker, markets, stamp);
+    } else {
+      settleCheckCooldown.set(eventTicker, nowSec);
+    }
   }
   return settled;
 }

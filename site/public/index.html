@@ -35,7 +35,7 @@
     <article class="kpi"><span class="label">Cash</span><strong id="kpiCash">$—</strong><span class="hint">available to bet</span></article>
     <article class="kpi"><span class="label">Realized P&amp;L</span><strong id="kpiRealized">$—</strong><span class="hint" id="kpiWins">—</span></article>
     <article class="kpi"><span class="label">Open exposure</span><strong id="kpiExposure">$—</strong><span class="hint" id="kpiOpen">—</span></article>
-    <article class="kpi"><span class="label">Unrealized</span><strong id="kpiUnrealized">$—</strong><span class="hint">mark to live bid</span></article>
+    <article class="kpi"><span class="label">Unrealized</span><strong id="kpiUnrealized">$—</strong><span class="hint">mark to live mid</span></article>
     <article class="kpi"><span class="label">Markets tracked</span><strong id="kpiTracked">—</strong><span class="hint" id="kpiRated">—</span></article>
   </section>
 
@@ -111,7 +111,7 @@
       <div><span class="rule-num">1</span><p>Player strength comes from Kalshi tournament-winner prices, then from an Elo rating built from every match that resolves. Court surface, recent form, fatigue, head-to-head and injury news adjust that strength by a small capped amount.</p></div>
       <div><span class="rule-num">2</span><p>The model turns the strength gap into a win probability for each player.</p></div>
       <div><span class="rule-num">3</span><p>The bot buys the side whose probability beats the live price by at least the edge threshold.</p></div>
-      <div><span class="rule-num">4</span><p>Stake is quarter Kelly, capped per bet. It settles each bet from the Kalshi result and records everything.</p></div>
+      <div><span class="rule-num">4</span><p>Stake is fractional Kelly, capped per bet. It settles each bet from the Kalshi result and records everything.</p></div>
       <div><span class="rule-num">5</span><p>It holds a bet while the model still sees value. It sells at +25% once that edge is gone, and stops a bet out at −40%.</p></div>
     </div>
     <p class="fineprint" id="paramsLine"></p>

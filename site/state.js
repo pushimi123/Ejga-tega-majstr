@@ -63,7 +63,7 @@ export async function buildState(env, data) {
       fee: bet.fee,
       model_prob: bet.model_prob,
       edge: bet.edge,
-      mark: round(price, 1),
+      mark: round(share * 100, 1),
       value: round(value, 4),
       unrealized,
       return_pct: bet.cost ? round(unrealized / (bet.cost + bet.fee), 4) : 0,

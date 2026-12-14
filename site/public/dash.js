@@ -59,7 +59,7 @@ function render(state) {
   $("paramsLine").textContent =
     `Rules: net edge ≥ ${fmtPct(p.min_edge, 1)} · pre-match ${fmtPct(p.min_prematch_price ?? p.min_price)}–${fmtPct(p.max_price)} (max ${p.max_prematch_bets ?? 10}) · ` +
     `live/arb ${fmtPct(p.min_price)}–97% · ${fmtPct(p.live_cash_reserve ?? 0.45)} cash reserve for live/arb · ` +
-    `max spread ${p.max_spread_cents ?? 12}¢ · quarter Kelly capped at ${fmtPct(p.max_stake_fraction, 1)} of equity · max ${p.max_open_bets} open bets · ` +
+    `max spread ${p.max_spread_cents ?? 12}¢ · ${Math.round((p.kelly_fraction ?? 0.35) * 100)}% Kelly capped at ${fmtPct(p.max_stake_fraction, 1)} of equity · max ${p.max_open_bets} open bets · ` +
     `pre-match ≥ ${p.min_minutes_to_close >= 60 ? `${Math.round(p.min_minutes_to_close / 60)}h` : `${p.min_minutes_to_close}m`} before close · ` +
     `sell at +${fmtPct(p.take_profit_return, 0)} when the edge is gone · stop at −${fmtPct(p.stop_loss_return, 0)}.`;
 

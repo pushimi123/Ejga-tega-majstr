@@ -306,10 +306,16 @@ check(
     const minReq = bet.strategy === "arb" ? 0.001 : bet.strategy === "lock" || bet.strategy === "latency" ? 0.01 : bet.strategy === "live" ? 0.015 : 0.02;
     const minP = isModel ? 0.42 : 0.04;
     const maxEdgeOk = isModel ? bet.edge <= 0.16 : true;
-    return bet.edge >= minReq && maxEdgeOk && bet.price >= minP && bet.price <= 0.97;
+    const liveRow = (live.matches || []).find((m) => m.ticker === bet.market_ticker);
+    const markOk =
+      !liveRow ||
+      liveRow.mid === null ||
+      Math.abs(bet.mark - (bet.side === "yes" ? liveRow.mid : 100 - liveRow.mid)) < 0.2;
+    return bet.edge >= minReq && maxEdgeOk && bet.price >= minP && bet.price <= 0.97 && markOk;
   }),
-  JSON.stringify(state.open_bets.map((bet) => ({ strategy: bet.strategy, edge: bet.edge, price: bet.price })))
+  JSON.stringify(state.open_bets.map((bet) => ({ strategy: bet.strategy, side: bet.side, mark: bet.mark, edge: bet.edge, price: bet.price })))
 );
+check("state params expose kelly_fraction", typeof state.params.kelly_fraction === "number" && state.params.kelly_fraction > 0);
 check("no more than 30 open bets", state.bankroll.open_bets <= 30, String(state.bankroll.open_bets));
 check("pre-match open bets capped at 10 to reserve slots for live/arb", state.open_bets.filter((b) => b.strategy === "model").length <= 10, String(state.open_bets.filter((b) => b.strategy === "model").length));
 const directionalBets = state.open_bets.filter((bet) => bet.strategy !== "arb");
