@@ -57,8 +57,9 @@ function render(state) {
 
   const p = state.params;
   $("paramsLine").textContent =
-    `Rules: edge ≥ ${fmtPct(p.min_edge, 1)} · price ${fmtPct(p.min_price)}–${fmtPct(p.max_price)} · ` +
-    `quarter Kelly capped at ${fmtPct(p.max_stake_fraction)} of equity · max ${p.max_open_bets} open bets · ` +
+    `Rules: net edge ≥ ${fmtPct(p.min_edge, 1)} · price ${fmtPct(p.min_price)}–${fmtPct(p.max_price)} · ` +
+    `max spread ${p.max_spread_cents ?? 10}¢ · ` +
+    `quarter Kelly capped at ${fmtPct(p.max_stake_fraction, 1)} of equity · max ${p.max_open_bets} open bets · ` +
     `pre-match only (${Math.round(p.min_minutes_to_close / 60)}h before market close) · ` +
     `sell at +${fmtPct(p.take_profit_return, 0)} when the edge is gone · stop at −${fmtPct(p.stop_loss_return, 0)}.`;
 

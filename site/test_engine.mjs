@@ -3,7 +3,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { rmSync } from "node:fs";
 import worker from "./worker.js";
-import { quote, skillFromFutures } from "./pricing.js";
+import { quote, skillFromFutures, tierK } from "./pricing.js";
 import { evaluate } from "./model.js";
 import { exitDecision } from "./trading.js";
 
@@ -73,9 +73,12 @@ const synthetic = {
   mid: 46,
 };
 const bet = evaluate(synthetic, 0.7, 20);
-check("evaluate makes a YES bet when the model beats the ask", Boolean(bet) && bet.side === "yes" && bet.edge > 0.07, JSON.stringify(bet));
-check("evaluate sizes the bet under the 5% cap", Boolean(bet) && bet.cost + bet.fee <= 20 * 0.05 + 0.02, bet ? `${bet.cost + bet.fee}` : "none");
+check("evaluate makes a YES bet when the model beats the ask", Boolean(bet) && bet.side === "yes" && bet.edge >= 0.07, JSON.stringify(bet));
+check("evaluate sizes the bet under the 2.5% cap", Boolean(bet) && bet.cost + bet.fee <= 20 * 0.025 + 0.03, bet ? `${bet.cost + bet.fee}` : "none");
 check("evaluate rejects a low edge", evaluate({ ...synthetic, ask: 69 }, 0.7, 20) === null);
+check("evaluate rejects when fee erodes edge below 7c", evaluate({ ...synthetic, ask: 62 }, 0.7, 20) === null);
+check("evaluate rejects wide bid-ask spreads (>10c)", evaluate({ ...synthetic, bid: 30, ask: 45, no_ask: 70 }, 0.7, 20) === null);
+check("tierK scales K-factor down for Challenger and ITF", tierK("KXITFMATCH") < tierK("KXATPCHALLENGERMATCH") && tierK("KXATPCHALLENGERMATCH") < tierK("KXATPMATCH"));
 const closed = evaluate({ ...synthetic, close_time: new Date(Date.now() + 3600 * 1000).toISOString() }, 0.7, 20);
 check("evaluate rejects a market that closes in under 4h", closed === null);
 
@@ -227,6 +230,9 @@ check(
 const csv = await get("/api/export/predictions.csv");
 const text = await csv.text();
 check("the predictions CSV downloads", csv.status === 200 && text.split("\n").length > 1, `${text.split("\n").length} lines`);
+
+const seededRow = env.DB.db.prepare("SELECT COUNT(*) AS n FROM settled_events").get();
+check("seeded matches are recorded in settled_events", Number(seededRow.n) > 0, `${seededRow.n} settled events`);
 
 const board = await get("/board.html");
 check("board.html is served from the assets", board.status === 200, String(board.status));

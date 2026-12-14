@@ -181,8 +181,8 @@ export async function trade(env, data, stamp) {
   let placed = 0;
   let count = open.count;
 
+  const candidates = [];
   for (const [eventTicker, rows] of groups) {
-    if (count >= MAX_OPEN_BETS) break;
     if (usedEvents.has(eventTicker)) continue;
     let best = null;
     for (const row of rows) {
@@ -190,9 +190,22 @@ export async function trade(env, data, stamp) {
       const candidate = evaluate(row, row.model_prob, equity);
       if (candidate && (!best || candidate.edge > best.edge)) best = { ...candidate, row };
     }
-    if (!best) continue;
-    const debit = round(best.cost + best.fee, 4);
-    if (debit > cash) continue;
+    if (best) candidates.push({ eventTicker, rows, best });
+  }
+  candidates.sort((a, b) => b.best.edge - a.best.edge || (b.best.row.volume || 0) - (a.best.row.volume || 0));
+
+  for (const item of candidates) {
+    if (count >= MAX_OPEN_BETS) break;
+    const { eventTicker, rows } = item;
+    let { best } = item;
+    let debit = round(best.cost + best.fee, 4);
+    if (debit > cash) {
+      const resized = evaluate(best.row, best.row.model_prob, cash);
+      if (!resized) continue;
+      best = { ...resized, row: best.row };
+      debit = round(best.cost + best.fee, 4);
+      if (debit > cash) continue;
+    }
     const title = rows[0].event_title || `${best.row.player} match`;
     const inserted = await run(
       env,
@@ -229,7 +242,7 @@ export async function trade(env, data, stamp) {
       "bet",
       `BET ${title}: ${best.side.toUpperCase()} ${best.contracts}x ${best.row.player} @ ${Math.round(
         best.price_cents
-      )}c | model ${(best.model_prob * 100).toFixed(1)}% vs ${(best.price * 100).toFixed(1)}% (edge ${edgeText}) | balance $${cash.toFixed(
+      )}c | model ${(best.model_prob * 100).toFixed(1)}% vs ${(best.price * 100).toFixed(1)}% (net edge ${edgeText}) | balance $${cash.toFixed(
         2
       )}`,
       stamp

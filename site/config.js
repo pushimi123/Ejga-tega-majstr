@@ -15,9 +15,10 @@ export const MIN_EDGE = envNum("MIN_EDGE", 0.07);
 export const MIN_PRICE = envNum("MIN_PRICE", 0.1);
 export const MAX_PRICE = envNum("MAX_PRICE", 0.85);
 export const KELLY_FRACTION = envNum("KELLY_FRACTION", 0.25);
-export const MAX_STAKE_FRACTION = envNum("MAX_STAKE_FRACTION", 0.05);
-export const MIN_STAKE = 0.5;
+export const MAX_STAKE_FRACTION = envNum("MAX_STAKE_FRACTION", 0.025);
+export const MIN_STAKE = envNum("MIN_STAKE", 0.25);
 export const MAX_OPEN_BETS = envNum("MAX_OPEN_BETS", 50);
+export const MAX_SPREAD_CENTS = envNum("MAX_SPREAD_CENTS", 10);
 export const MIN_MINUTES_TO_CLOSE = envNum("MIN_MINUTES_TO_CLOSE", 240);
 export const MIN_VOLUME_CONTRACTS = 1;
 
@@ -29,9 +30,12 @@ export const HOLD_EDGE = 0.05; // still 5c of edge: hold, do not sell
 
 export const BETA_DEFAULT = 1.0;
 export const ELO_K = 24;
+export const ELO_K_CHALLENGER = 18;
+export const ELO_K_ITF = 14;
 export const ELO_START = 1500;
 export const ELO_MIN_MATCHES = 5;
 export const ELO_BLEND = 0.65;
+export const ELO_SURFACE_BLEND = 0.35;
 
 // Extra data beyond the Kalshi price. Each signal moves the player strength by
 // a small number of logit units, and every weight is capped.

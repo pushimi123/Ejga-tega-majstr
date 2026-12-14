@@ -5,15 +5,15 @@
 // of reading the newest page again.
 import {
   CONTEXT_HISTORY_DAYS,
-  ELO_K,
   ELO_START,
   SEED_MIN_BUDGET,
   SEED_PAGES,
   SEED_SERIES_PER_STEP,
   SEED_TTL,
 } from "./config.js";
+import { surfaceFor, tournamentFromRules } from "./context.js";
 import { all, getSetting, log, one, run, setSetting } from "./db.js";
-import { playerKey, playerName } from "./pricing.js";
+import { playerKey, playerName, tierK } from "./pricing.js";
 
 const SEED_RETRY = 120; // deepen a series that still has unrated open matches every 2 min
 
@@ -133,6 +133,9 @@ async function seedSeries(env, kalshi, series, known, unrated, stamp, now) {
     return 0;
   }
 
+  const surfaceTable = new Map(
+    (await all(env, "SELECT name, surface FROM surface_names")).map((entry) => [entry.name, entry.surface])
+  );
   const alreadyLearned = new Set(
     (await all(env, "SELECT event_ticker FROM settled_events WHERE event_ticker LIKE ?", [`${ticker}%`])).map(
       (entry) => entry.event_ticker
@@ -145,10 +148,20 @@ async function seedSeries(env, kalshi, series, known, unrated, stamp, now) {
     const key = market.event_ticker || market.ticker;
     const close = market.close_time || "";
     if (!events.has(key)) {
-      events.set(key, { close, rows: [], known: alreadyLearned.has(key) || Boolean(since && close <= since) });
+      events.set(key, {
+        eventTicker: key,
+        close,
+        surface: null,
+        rows: [],
+        known: alreadyLearned.has(key) || Boolean(since && close <= since),
+      });
     }
     const entry = events.get(key);
     if (close > entry.close) entry.close = close;
+    if (!entry.surface) {
+      const tournament = tournamentFromRules(market.rules_primary || market.rules || "");
+      entry.surface = surfaceFor(tournament, surfaceTable);
+    }
     entry.rows.push({ name: playerName(market), result });
   }
 
@@ -181,20 +194,36 @@ async function seedSeries(env, kalshi, series, known, unrated, stamp, now) {
     }
   }
   const ratings = new Map();
+  const surfaceRatings = new Map();
   const keys = [...names.keys()];
   // D1 allows about 100 bound values per statement, so keep the IN list short.
   for (let start = 0; start < keys.length; start += 50) {
     const chunk = keys.slice(start, start + 50);
-    const found = await all(
-      env,
-      `SELECT player_key, rating, matches FROM elo WHERE tour = ? AND player_key IN (${chunk.map(() => "?").join(",")})`,
-      [tour, ...chunk]
-    );
+    const placeholders = chunk.map(() => "?").join(",");
+    const [found, foundSurface] = await Promise.all([
+      all(env, `SELECT player_key, rating, matches FROM elo WHERE tour = ? AND player_key IN (${placeholders})`, [
+        tour,
+        ...chunk,
+      ]),
+      all(
+        env,
+        `SELECT player_key, surface, rating, matches FROM elo_surface WHERE tour = ? AND player_key IN (${placeholders})`,
+        [tour, ...chunk]
+      ),
+    ]);
     for (const entry of found) {
       ratings.set(entry.player_key, { rating: Number(entry.rating), matches: Number(entry.matches) });
     }
+    for (const entry of foundSurface) {
+      surfaceRatings.set(`${entry.player_key}|${entry.surface}`, {
+        rating: Number(entry.rating),
+        matches: Number(entry.matches),
+      });
+    }
   }
 
+  const k = tierK(ticker);
+  const settledWrites = [];
   for (const event of fresh) {
     const [a, b] = event.rows;
     if (!a.name || !b.name) continue;
@@ -205,12 +234,32 @@ async function seedSeries(env, kalshi, series, known, unrated, stamp, now) {
     const winnerRow = ratings.get(winnerKey) || { rating: ELO_START, matches: 0 };
     const loserRow = ratings.get(loserKey) || { rating: ELO_START, matches: 0 };
     const expected = 1 / (1 + 10 ** ((loserRow.rating - winnerRow.rating) / 400));
-    winnerRow.rating += ELO_K * (1 - expected);
+    winnerRow.rating += k * (1 - expected);
     winnerRow.matches += 1;
-    loserRow.rating -= ELO_K * (1 - expected);
+    loserRow.rating -= k * (1 - expected);
     loserRow.matches += 1;
     ratings.set(winnerKey, winnerRow);
     ratings.set(loserKey, loserRow);
+
+    if (event.surface) {
+      const wsKey = `${winnerKey}|${event.surface}`;
+      const lsKey = `${loserKey}|${event.surface}`;
+      const wsRow = surfaceRatings.get(wsKey) || { rating: ELO_START, matches: 0 };
+      const lsRow = surfaceRatings.get(lsKey) || { rating: ELO_START, matches: 0 };
+      const sExpected = 1 / (1 + 10 ** ((lsRow.rating - wsRow.rating) / 400));
+      wsRow.rating += k * (1 - sExpected);
+      wsRow.matches += 1;
+      lsRow.rating -= k * (1 - sExpected);
+      lsRow.matches += 1;
+      surfaceRatings.set(wsKey, wsRow);
+      surfaceRatings.set(lsKey, lsRow);
+    }
+
+    settledWrites.push(
+      env.DB.prepare(
+        "INSERT OR IGNORE INTO settled_events(event_ticker, winner, loser, settled_at) VALUES (?, ?, ?, ?)"
+      ).bind(event.eventTicker, winner.name, loser.name, event.close || stamp)
+    );
   }
 
   const writes = [...ratings.entries()].map(([key, value]) =>
@@ -219,7 +268,16 @@ async function seedSeries(env, kalshi, series, known, unrated, stamp, now) {
        ON CONFLICT(player_key, tour) DO UPDATE SET rating = excluded.rating, matches = excluded.matches, updated_at = excluded.updated_at`
     ).bind(key, names.get(key) || key, tour, value.rating, value.matches, stamp)
   );
-  writes.push(...recentWrites(env, played, tour));
+  for (const [compound, value] of surfaceRatings.entries()) {
+    const [pKey, surface] = compound.split("|");
+    writes.push(
+      env.DB.prepare(
+        `INSERT INTO elo_surface(player_key, tour, surface, rating, matches, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(player_key, tour, surface) DO UPDATE SET rating = excluded.rating, matches = excluded.matches, updated_at = excluded.updated_at`
+      ).bind(pKey, tour, surface, value.rating, value.matches, stamp)
+    );
+  }
+  writes.push(...settledWrites, ...recentWrites(env, played, tour));
   for (let start = 0; start < writes.length; start += 50) {
     await env.DB.batch(writes.slice(start, start + 50));
   }
@@ -232,7 +290,7 @@ async function seedSeries(env, kalshi, series, known, unrated, stamp, now) {
   await log(
     env,
     "info",
-    `Elo seeded from ${fresh.length} settled ${ticker} matches: ${ratings.size} ${tour} players, ${
+    `Elo seeded from ${fresh.length} settled ${ticker} matches (K=${k}): ${ratings.size} ${tour} players, ${
       played.length
     } dated results stored (${unrated.get(ticker) || 0} open markets waiting)`,
     stamp

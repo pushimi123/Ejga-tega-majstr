@@ -5,8 +5,10 @@ import {
   ELO_BLEND,
   ELO_MIN_MATCHES,
   ELO_START,
+  ELO_SURFACE_BLEND,
   KELLY_FRACTION,
   MAX_PRICE,
+  MAX_SPREAD_CENTS,
   MAX_STAKE_FRACTION,
   MIN_EDGE,
   MIN_MINUTES_TO_CLOSE,
@@ -30,7 +32,19 @@ export async function loadElo(env) {
   return map;
 }
 
-export function skillFor(skills, elo, name, tour) {
+export async function loadSurfaceElo(env) {
+  const rows = await all(env, "SELECT player_key, tour, surface, rating, matches FROM elo_surface");
+  const map = new Map();
+  for (const row of rows) {
+    map.set(`${row.player_key}|${row.tour}|${row.surface}`, {
+      rating: Number(row.rating),
+      matches: Number(row.matches),
+    });
+  }
+  return map;
+}
+
+export function skillFor(skills, elo, name, tour, surface = null, surfaceElo = null) {
   if (!name) return null;
   const key = `${playerKey(name)}|${tour}`;
   const futures = skills.get(key);
@@ -43,6 +57,15 @@ export function skillFor(skills, elo, name, tour) {
     const raw = ((entry.rating - ELO_START) * Math.log(10)) / 400;
     eloSkill = raw * Math.min(1, entry.matches / ELO_MIN_MATCHES);
   }
+  if (eloSkill !== null && surface && surfaceElo) {
+    const sEntry = surfaceElo.get(`${key}|${surface}`);
+    if (sEntry && sEntry.matches > 0) {
+      const sRaw = ((sEntry.rating - ELO_START) * Math.log(10)) / 400;
+      const sConf = Math.min(1, sEntry.matches / ELO_MIN_MATCHES);
+      const sWeight = ELO_SURFACE_BLEND * sConf;
+      eloSkill = (1 - sWeight) * eloSkill + sWeight * (sRaw * sConf);
+    }
+  }
   if (eloSkill !== null && futures !== undefined) return ELO_BLEND * eloSkill + (1 - ELO_BLEND) * futures;
   if (eloSkill !== null) return eloSkill;
   return futures === undefined ? null : futures;
@@ -52,9 +75,11 @@ export function skillFor(skills, elo, name, tour) {
 export async function attachModel(env, data) {
   const beta = Number(await getSetting(env, "beta", String(BETA_DEFAULT))) || BETA_DEFAULT;
   const futures = skillFromFutures(data.futures);
-  const elo = env.DB ? await loadElo(env) : new Map();
-  // Extra data: surface records, form, fatigue, head-to-head, injury news.
-  const store = env.DB ? await loadContext(env) : null;
+  const [elo, surfaceElo, store] = await Promise.all([
+    env.DB ? loadElo(env) : new Map(),
+    env.DB ? loadSurfaceElo(env) : new Map(),
+    env.DB ? loadContext(env) : null,
+  ]);
   const byEvent = new Map();
   for (const row of data.matches) {
     row.model_prob = null;
@@ -73,8 +98,8 @@ export async function attachModel(env, data) {
       if (!row.player || !opponent) continue;
       row.surface = surface;
       row.tournament = tournament;
-      const skillA = skillFor(futures.skills, elo, row.player, row.tour);
-      const skillB = skillFor(futures.skills, elo, opponent, row.tour);
+      const skillA = skillFor(futures.skills, elo, row.player, row.tour, surface, surfaceElo);
+      const skillB = skillFor(futures.skills, elo, opponent, row.tour, surface, surfaceElo);
       if (skillA === null || skillB === null) continue;
       const ctxA = contextFor(store, row.player, row.tour, surface);
       const ctxB = contextFor(store, opponent, row.tour, surface);
@@ -148,12 +173,14 @@ export function evaluate(row, modelProb, equity) {
   if (row.no_ask) options.push(["no", 1 - modelProb, row.no_ask]);
   let best = null;
   for (const [side, prob, ask] of options) {
+    if (side === "yes" && row.bid !== undefined && (row.bid === null || ask - row.bid > MAX_SPREAD_CENTS)) continue;
+    if (side === "no" && row.ask !== undefined && (row.ask === null || ask - (100 - row.ask) > MAX_SPREAD_CENTS)) continue;
     const price = ask / 100;
     if (!(price >= MIN_PRICE && price <= MAX_PRICE)) continue;
-    const edge = prob - price;
-    if (edge < MIN_EDGE) continue;
-    if (best && edge <= best.edge) continue;
-    const kelly = (prob - price) / (1 - price);
+    const unitFee = 0.07 * price * (1 - price);
+    const effPrice = price + unitFee;
+    if (prob - effPrice < MIN_EDGE) continue;
+    const kelly = effPrice < 1 ? (prob - effPrice) / (1 - effPrice) : 0;
     let stake = equity * Math.min(Math.max(kelly, 0) * KELLY_FRACTION, MAX_STAKE_FRACTION);
     stake = Math.min(stake, equity);
     let contracts = price > 0 ? Math.floor(stake / price) : 1;
@@ -164,15 +191,20 @@ export function evaluate(row, modelProb, equity) {
       contracts -= 1;
     }
     if (contracts <= 0) continue;
+    const cost = round(contracts * price, 4);
+    const fee = round(feeCents(ask, contracts) / 100, 4);
+    const edge = round(prob - (cost + fee) / contracts, 4);
+    if (edge < MIN_EDGE) continue;
+    if (best && edge <= best.edge) continue;
     best = {
       side,
       price,
       price_cents: ask,
       contracts,
-      cost: round(contracts * price, 4),
-      fee: round(feeCents(ask, contracts) / 100, 4),
+      cost,
+      fee,
       model_prob: prob,
-      edge: round(edge, 4),
+      edge,
       kelly: round(kelly, 4),
     };
   }

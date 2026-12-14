@@ -6,6 +6,9 @@
 import {
   BETA_DEFAULT,
   ELO_BLEND,
+  ELO_K,
+  ELO_K_CHALLENGER,
+  ELO_K_ITF,
   ELO_MIN_MATCHES,
   ELO_START,
   KELLY_FRACTION,
@@ -99,6 +102,13 @@ export function feeCents(price, contracts) {
   const p = price / 100;
   const fee = 0.07 * p * (1 - p) * contracts * 100;
   return Math.ceil(Math.round(fee * 1e6) / 1e6);
+}
+
+export function tierK(ticker) {
+  const text = String(ticker || "").toUpperCase();
+  if (text.includes("ITF")) return ELO_K_ITF;
+  if (text.includes("CHALLENGER")) return ELO_K_CHALLENGER;
+  return ELO_K;
 }
 
 // Futures rows -> one strength number per player, in logit units.
