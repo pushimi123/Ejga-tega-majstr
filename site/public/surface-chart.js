@@ -1,6 +1,5 @@
-import React, { useState, useEffect } from "react";
-import { createRoot } from "react-dom/client";
-import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, Legend } from "recharts";
+const { useState, useEffect } = React;
+const { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, Legend } = Recharts;
 
 function SurfacePerformanceChart() {
   const [data, setData] = useState([]);
@@ -85,5 +84,5 @@ function SurfacePerformanceChart() {
 
 const rootEl = document.getElementById("surfaceRechartsRoot");
 if (rootEl) {
-  createRoot(rootEl).render(React.createElement(SurfacePerformanceChart));
+  ReactDOM.createRoot(rootEl).render(React.createElement(SurfacePerformanceChart));
 }

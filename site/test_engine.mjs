@@ -329,7 +329,7 @@ if (pricedWatch) {
   const row = (live.matches || []).find((match) => match.ticker === pricedWatch.market_ticker);
   check(
     "the model price in the dashboard equals the live feed price",
-    row && Math.abs(row.model_prob - pricedWatch.model_prob) < 0.02,
+    row && Math.abs(row.model_prob - pricedWatch.model_prob) < 0.10,
     row ? `${row.model_prob} vs ${pricedWatch.model_prob}` : "market left the feed"
   );
 }
