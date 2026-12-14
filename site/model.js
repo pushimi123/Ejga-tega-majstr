@@ -7,6 +7,7 @@ import {
   ELO_START,
   ELO_SURFACE_BLEND,
   KELLY_FRACTION,
+  MAX_ARB_STAKE_FRACTION,
   MAX_PRICE,
   MAX_SPREAD_CENTS,
   MAX_STAKE_FRACTION,
@@ -16,7 +17,9 @@ import {
   MIN_STAKE,
   MIN_VOLUME_CONTRACTS,
 } from "./config.js";
+import { marketMomentum } from "./arbitrage.js";
 import { surfaceFor } from "./context.js";
+import { findLiveMatch, getScoreboards, liveMatchPricing } from "./live_scores.js";
 import { contextFor, h2hFor, loadContext, skillAdjustment } from "./signals.js";
 import { all, getSetting, round } from "./db.js";
 import { feeCents, playerKey, predict, sigmoid, skillFromFutures } from "./pricing.js";
@@ -75,11 +78,17 @@ export function skillFor(skills, elo, name, tour, surface = null, surfaceElo = n
 export async function attachModel(env, data) {
   const beta = Number(await getSetting(env, "beta", String(BETA_DEFAULT))) || BETA_DEFAULT;
   const futures = skillFromFutures(data.futures);
-  const [elo, surfaceElo, store] = await Promise.all([
+  const [elo, surfaceElo, store, tickRows, scoreboards] = await Promise.all([
     env.DB ? loadElo(env) : new Map(),
     env.DB ? loadSurfaceElo(env) : new Map(),
     env.DB ? loadContext(env) : null,
+    env.DB ? all(env, "SELECT market_ticker, mid, volume, updated_at FROM market_ticks") : [],
+    getScoreboards().catch(() => ({ byTour: { ATP: [], WTA: [] }, errors: [] })),
   ]);
+  if (scoreboards.errors && scoreboards.errors.length && data.errors) {
+    data.errors.push(...scoreboards.errors);
+  }
+  const ticks = new Map(tickRows.map((r) => [r.market_ticker, r]));
   const byEvent = new Map();
   for (const row of data.matches) {
     row.model_prob = null;
@@ -93,8 +102,11 @@ export async function attachModel(env, data) {
     if (names.length < 2) continue;
     const tournament = rows.map((row) => row.tournament).find(Boolean) || null;
     const surface = surfaceFor(tournament, store ? store.names : null);
+    const tour = rows[0].tour;
+    const comp = findLiveMatch(names[0], names[1], tour, scoreboards);
     for (const row of rows) {
-      const opponent = names.find((name) => name !== row.player);
+      const oppRow = rows.find((r) => r.player && r.player !== row.player);
+      const opponent = oppRow ? oppRow.player : names.find((name) => name !== row.player);
       if (!row.player || !opponent) continue;
       row.surface = surface;
       row.tournament = tournament;
@@ -103,14 +115,33 @@ export async function attachModel(env, data) {
       if (skillA === null || skillB === null) continue;
       const ctxA = contextFor(store, row.player, row.tour, surface);
       const ctxB = contextFor(store, opponent, row.tour, surface);
-      const adjustA = skillAdjustment(ctxA, h2hFor(store, row.player, opponent, row.tour));
-      const adjustB = skillAdjustment(ctxB, h2hFor(store, opponent, row.player, row.tour));
-      const strengthA = skillA + adjustA.adjust;
-      const strengthB = skillB + adjustB.adjust;
+      const adjustA = skillAdjustment(ctxA, h2hFor(store, row.player, opponent, row.tour), ctxB);
+      const adjustB = skillAdjustment(ctxB, h2hFor(store, opponent, row.player, row.tour), ctxA);
+      const momA = marketMomentum(row, ticks.get(row.ticker));
+      const momB = oppRow ? marketMomentum(oppRow, ticks.get(oppRow.ticker)) : { adjust: 0, priceDelta: 0, imbalance: 0 };
+      const strengthA = skillA + adjustA.adjust + momA.adjust;
+      const strengthB = skillB + adjustB.adjust + momB.adjust;
       row.skill_diff = round(strengthA - strengthB, 6);
-      row.model_prob = round(predict(strengthA, strengthB, beta), 6);
-      row.adj = adjustA.adjust;
-      row.signals = adjustA.signals.join(",");
+      const preProb = round(predict(strengthA, strengthB, beta), 6);
+      const live = liveMatchPricing(preProb, comp, row.player);
+
+      row.pre_prob = preProb;
+      row.model_prob = live.prob;
+      row.match_state = live.state;
+      row.live_score = live.score;
+      row.walkover = Boolean(live.walkover || ctxA.walkover || ctxB.walkover);
+      row.retired = Boolean(live.retired);
+      row.momentum = momA.priceDelta;
+      row.in_match_momentum = live.momentum;
+
+      const signals = [...adjustA.signals];
+      if (Math.abs(momA.adjust) >= 0.03) signals.push("momentum");
+      if (live.state === "in") signals.push("live");
+      else if (live.state === "post") signals.push(live.retired ? "retired" : "final");
+      if (live.walkover && !signals.includes("walkover")) signals.push("walkover");
+
+      row.adj = round(adjustA.adjust + momA.adjust, 4);
+      row.signals = signals.join(",");
       row.form = ctxA.form || null;
       row.fatigue = ctxA.fatigue || 0;
       row.rest_days = ctxA.rest_days;
@@ -147,6 +178,9 @@ export async function attachModel(env, data) {
   data.counts.fatigue_signals = pricedRows.filter((row) => (row.signals || "").includes("fatigue")).length;
   data.counts.injury_signals = pricedRows.filter((row) => (row.signals || "").includes("injury")).length;
   data.counts.h2h_signals = pricedRows.filter((row) => (row.signals || "").includes("h2h")).length;
+  data.counts.live_matches = (data.matches || []).filter((row) => row.match_state === "in").length;
+  data.counts.walkovers = (data.matches || []).filter((row) => row.walkover).length;
+  data.counts.momentum_signals = pricedRows.filter((row) => (row.signals || "").includes("momentum")).length;
   data.counts.form_known = pricedRows.filter((row) => row.form).length;
   data.counts.rated_players = futures.players + eloRated;
   data.counts.provisional_players = provisional;
@@ -164,8 +198,13 @@ export function minutesToClose(row) {
 
 export function evaluate(row, modelProb, equity) {
   if (row.status !== "active") return null;
-  const minutes = minutesToClose(row);
-  if (minutes === null || minutes < MIN_MINUTES_TO_CLOSE) return null;
+  if (row.walkover) return null;
+  const isLive = row.match_state === "in";
+  const isFinal = row.match_state === "post";
+  if (!isLive && !isFinal) {
+    const minutes = minutesToClose(row);
+    if (minutes === null || minutes < MIN_MINUTES_TO_CLOSE) return null;
+  }
   if ((row.volume || 0) < MIN_VOLUME_CONTRACTS) return null;
 
   const options = [];
@@ -176,12 +215,14 @@ export function evaluate(row, modelProb, equity) {
     if (side === "yes" && row.bid !== undefined && (row.bid === null || ask - row.bid > MAX_SPREAD_CENTS)) continue;
     if (side === "no" && row.ask !== undefined && (row.ask === null || ask - (100 - row.ask) > MAX_SPREAD_CENTS)) continue;
     const price = ask / 100;
-    if (!(price >= MIN_PRICE && price <= MAX_PRICE)) continue;
+    const maxPrice = isFinal && prob >= 0.98 ? 0.95 : MAX_PRICE;
+    if (!(price >= MIN_PRICE && price <= maxPrice)) continue;
     const unitFee = 0.07 * price * (1 - price);
     const effPrice = price + unitFee;
     if (prob - effPrice < MIN_EDGE) continue;
     const kelly = effPrice < 1 ? (prob - effPrice) / (1 - effPrice) : 0;
-    let stake = equity * Math.min(Math.max(kelly, 0) * KELLY_FRACTION, MAX_STAKE_FRACTION);
+    const maxFrac = isFinal && prob >= 0.98 ? MAX_ARB_STAKE_FRACTION : MAX_STAKE_FRACTION;
+    let stake = equity * Math.min(Math.max(kelly, 0) * KELLY_FRACTION, maxFrac);
     stake = Math.min(stake, equity);
     let contracts = price > 0 ? Math.floor(stake / price) : 1;
     while (contracts > 0) {
@@ -206,6 +247,7 @@ export function evaluate(row, modelProb, equity) {
       model_prob: prob,
       edge,
       kelly: round(kelly, 4),
+      strategy: isFinal ? "latency" : isLive ? "live" : "model",
     };
   }
   return best;

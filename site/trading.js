@@ -1,5 +1,6 @@
 // Paper trading: mark open bets, sell them on a stop or a take profit, store
 // predictions, pick bets, snapshot equity.
+import { findArbitrageOpportunities } from "./arbitrage.js";
 import { BETA_DEFAULT, HOLD_EDGE, MAX_OPEN_BETS, STOP_LOSS_RETURN, TAKE_PROFIT_RETURN } from "./config.js";
 import { all, cashBalance, log, realizedPnl, round, run } from "./db.js";
 import { evaluate, sigmoid } from "./model.js";
@@ -71,10 +72,17 @@ export async function manageOpen(env, data, stamp) {
   let sold = 0;
   let held = 0;
   for (const bet of bets) {
+    if (bet.strategy === "arb") {
+      held += 1;
+      continue;
+    }
     const row = rows.get(bet.market_ticker);
     if (!row) continue;
     const modelProb = row.model_prob === undefined ? stored.get(bet.market_ticker) : row.model_prob;
-    const decision = exitDecision(bet, row, modelProb);
+    let decision = exitDecision(bet, row, modelProb);
+    if (row.walkover && !decision.sell && decision.cents !== null && decision.ret >= -0.05) {
+      decision = { ...decision, sell: true, reason: "walkover exit" };
+    }
     if (!decision.sell) {
       held += 1;
       continue;
@@ -166,6 +174,81 @@ export async function fitBeta(env) {
   return beta;
 }
 
+export async function tradeArb(env, data, stamp) {
+  const open = await openBetValue(env, data);
+  if (open.count >= MAX_OPEN_BETS - 1) return 0;
+  const usedEvents = new Set((await all(env, "SELECT DISTINCT event_ticker FROM bets")).map((row) => row.event_ticker));
+  const groups = new Map();
+  for (const row of data.matches || []) {
+    if (!row.event_ticker || usedEvents.has(row.event_ticker)) continue;
+    if (!groups.has(row.event_ticker)) groups.set(row.event_ticker, []);
+    groups.get(row.event_ticker).push(row);
+  }
+  let cash = await cashBalance(env);
+  let equity = round(cash + open.value, 4);
+  const opportunities = findArbitrageOpportunities(groups, equity, cash);
+  let placed = 0;
+  let count = open.count;
+
+  for (const arb of opportunities) {
+    if (count + 2 > MAX_OPEN_BETS) break;
+    if (usedEvents.has(arb.eventTicker)) continue;
+    if (arb.totalCost > cash) continue;
+    const arbGroup = `${arb.eventTicker}|${arb.kind}`;
+    const title = arb.legs[0].row.event_title || arb.eventTicker;
+    let legsPlaced = 0;
+    for (const leg of arb.legs) {
+      const price = leg.ask / 100;
+      const inserted = await run(
+        env,
+        `INSERT OR IGNORE INTO bets(created_at, event_ticker, market_ticker, tour, event_title, player,
+            side, price, contracts, cost, fee, model_prob, edge, status, strategy, arb_group)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 'arb', ?)`,
+        [
+          stamp,
+          arb.eventTicker,
+          leg.row.ticker,
+          leg.row.tour,
+          title,
+          leg.row.player,
+          leg.side,
+          price,
+          arb.contracts,
+          leg.cost,
+          leg.fee,
+          leg.row.model_prob ?? 0.5,
+          arb.roi,
+          arbGroup,
+        ]
+      );
+      if (inserted && inserted.meta && inserted.meta.changes) {
+        const debit = round(leg.cost + leg.fee, 4);
+        cash = round(cash - debit, 4);
+        await run(env, "INSERT INTO ledger(ts, kind, amount, balance, note) VALUES (?, 'bet', ?, ?, ?)", [
+          stamp,
+          -debit,
+          cash,
+          `ARB ${leg.side.toUpperCase()} ${arb.contracts}x ${leg.row.player} @ ${price.toFixed(2)}`,
+        ]);
+        legsPlaced += 1;
+      }
+    }
+    if (legsPlaced === 2) {
+      await log(
+        env,
+        "bet",
+        `ARB ${title}: ${arb.kind} ${arb.contracts}x @ ${(arb.totalCost / arb.contracts * 100).toFixed(1)}c/pair | locked +$${arb.profit.toFixed(2)} (${(arb.roi * 100).toFixed(1)}% ROI) | balance $${cash.toFixed(2)}`,
+        stamp
+      );
+      usedEvents.add(arb.eventTicker);
+      count += 2;
+      equity = round(cash + (await openBetValue(env, data)).value, 4);
+      placed += 2;
+    }
+  }
+  return placed;
+}
+
 export async function trade(env, data, stamp) {
   const open = await openBetValue(env, data);
   if (open.count >= MAX_OPEN_BETS) return 0;
@@ -207,11 +290,12 @@ export async function trade(env, data, stamp) {
       if (debit > cash) continue;
     }
     const title = rows[0].event_title || `${best.row.player} match`;
+    const strategy = best.strategy || "model";
     const inserted = await run(
       env,
       `INSERT OR IGNORE INTO bets(created_at, event_ticker, market_ticker, tour, event_title, player,
-          side, price, contracts, cost, fee, model_prob, edge, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open')`,
+          side, price, contracts, cost, fee, model_prob, edge, status, strategy)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)`,
       [
         stamp,
         eventTicker,
@@ -226,6 +310,7 @@ export async function trade(env, data, stamp) {
         best.fee,
         best.model_prob,
         best.edge,
+        strategy,
       ]
     );
     if (!inserted || !inserted.meta || !inserted.meta.changes) continue;
@@ -237,10 +322,11 @@ export async function trade(env, data, stamp) {
       `${best.side.toUpperCase()} ${best.contracts}x ${best.row.player} @ ${best.price.toFixed(2)}`,
     ]);
     const edgeText = `${best.edge >= 0 ? "+" : ""}${(best.edge * 100).toFixed(1)}%`;
+    const tag = strategy === "model" ? "BET" : `BET [${strategy.toUpperCase()}]`;
     await log(
       env,
       "bet",
-      `BET ${title}: ${best.side.toUpperCase()} ${best.contracts}x ${best.row.player} @ ${Math.round(
+      `${tag} ${title}: ${best.side.toUpperCase()} ${best.contracts}x ${best.row.player} @ ${Math.round(
         best.price_cents
       )}c | model ${(best.model_prob * 100).toFixed(1)}% vs ${(best.price * 100).toFixed(1)}% (net edge ${edgeText}) | balance $${cash.toFixed(
         2

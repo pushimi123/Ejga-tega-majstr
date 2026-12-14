@@ -5,12 +5,16 @@ import {
   CONTEXT_FATIGUE_DAYS,
   CONTEXT_FATIGUE_FREE,
   CONTEXT_FATIGUE_PER_MATCH,
+  CONTEXT_FORM_CAP,
   CONTEXT_FORM_LIMIT,
+  CONTEXT_FORM_WEIGHT,
   CONTEXT_H2H_CAP,
   CONTEXT_H2H_MIN,
   CONTEXT_H2H_WEIGHT,
   CONTEXT_INJURY_DAYS,
   CONTEXT_INJURY_PENALTY,
+  CONTEXT_RANK_CAP,
+  CONTEXT_RANK_WEIGHT,
   CONTEXT_SURFACE_CAP,
   CONTEXT_SURFACE_MIN_MATCHES,
   CONTEXT_SURFACE_WEIGHT,
@@ -37,6 +41,7 @@ export function contextFor(store, name, tour, surface) {
     height: null,
     age: null,
     injury: false,
+    walkover: false,
     news: null,
   };
   if (!store || !id) return ctx;
@@ -83,13 +88,14 @@ export function contextFor(store, name, tour, surface) {
       .filter((item) => Date.now() - Date.parse(item.ts) <= CONTEXT_INJURY_DAYS * 86400000)
       .sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
     ctx.injury = fresh.length > 0;
+    ctx.walkover = fresh.some((item) => item.kind === "walkover");
     if (fresh.length) ctx.news = fresh[0].headline;
   }
   return ctx;
 }
 
 // The logit shift for one player, plus the signals that produced it.
-export function skillAdjustment(ctx, h2h) {
+export function skillAdjustment(ctx, h2h, oppCtx = null) {
   let adjust = 0;
   const signals = [];
   if (ctx.surface && ctx.surface_matches >= CONTEXT_SURFACE_MIN_MATCHES && ctx.matches > 0) {
@@ -102,13 +108,35 @@ export function skillAdjustment(ctx, h2h) {
       signals.push("surface");
     }
   }
+  if (ctx.rank > 0 && oppCtx && oppCtx.rank > 0) {
+    const rankShift = clamp(CONTEXT_RANK_WEIGHT * Math.log2(oppCtx.rank / ctx.rank), CONTEXT_RANK_CAP);
+    if (Math.abs(rankShift) >= 0.01) {
+      adjust += rankShift;
+      signals.push("rank");
+    }
+  }
+  if (ctx.form && ctx.form.length >= 3) {
+    let wSum = 0;
+    let wWins = 0;
+    for (let i = 0; i < Math.min(ctx.form.length, 6); i += 1) {
+      const weight = 0.6 ** i;
+      wSum += weight;
+      if (ctx.form[i] === "W") wWins += weight;
+    }
+    const formRate = wSum > 0 ? wWins / wSum : 0.5;
+    const formShift = clamp(CONTEXT_FORM_WEIGHT * (formRate - 0.5) * 2, CONTEXT_FORM_CAP);
+    if (Math.abs(formShift) >= 0.02) {
+      adjust += formShift;
+      signals.push("form");
+    }
+  }
   if (ctx.fatigue > CONTEXT_FATIGUE_FREE) {
     adjust -= Math.min(CONTEXT_FATIGUE_CAP, (ctx.fatigue - CONTEXT_FATIGUE_FREE) * CONTEXT_FATIGUE_PER_MATCH);
     signals.push("fatigue");
   }
   if (ctx.injury) {
     adjust -= CONTEXT_INJURY_PENALTY;
-    signals.push("injury");
+    signals.push(ctx.walkover ? "walkover" : "injury");
   }
   if (h2h && h2h.a + h2h.b >= CONTEXT_H2H_MIN) {
     const rate = h2h.a / (h2h.a + h2h.b);
@@ -156,7 +184,7 @@ export async function loadContext(env, ttl = 30000) {
     all(env, "SELECT player_key, tour, surface, matches, wins FROM player_surface"),
     all(env, "SELECT player_key, tour, rank, hand, height, age FROM player_meta"),
     all(env, "SELECT player_key, tour, day, result FROM player_recent"),
-    all(env, "SELECT player_key, tour, headline, ts FROM player_news"),
+    all(env, "SELECT player_key, tour, kind, headline, ts FROM player_news"),
     all(env, "SELECT a_key, b_key, tour, a_wins, b_wins FROM h2h"),
     all(env, "SELECT name, surface FROM surface_names"),
   ]);
@@ -174,7 +202,7 @@ export async function loadContext(env, ttl = 30000) {
   for (const row of news) {
     const id = `${row.player_key}|${row.tour}`;
     if (!store.news.has(id)) store.news.set(id, []);
-    store.news.get(id).push({ headline: row.headline, ts: row.ts });
+    store.news.get(id).push({ kind: row.kind, headline: row.headline, ts: row.ts });
   }
   for (const row of h2h) {
     store.h2h.set(`${row.a_key}|${row.b_key}|${row.tour}`, { a: Number(row.a_wins), b: Number(row.b_wins) });

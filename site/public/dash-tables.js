@@ -23,7 +23,9 @@ export function renderOpenBets(bets) {
     <tbody>${bets
       .map(
         (b) => `<tr>
-        <td class="title-cell">${escapeHtml(b.event_title)} <span class="pill tour">${escapeHtml(b.tour)}</span></td>
+        <td class="title-cell">${escapeHtml(b.event_title)} <span class="pill tour">${escapeHtml(b.tour)}</span>${
+          b.strategy && b.strategy !== "model" ? ` <span class="pill tour">${escapeHtml(b.strategy)}</span>` : ""
+        }</td>
         <td><span class="pill ${b.side}">${b.side.toUpperCase()}</span></td>
         <td>${escapeHtml(b.player)}</td>
         <td class="right num">${(b.price * 100).toFixed(0)}¢</td>
@@ -41,6 +43,8 @@ export function renderOpenBets(bets) {
 
 const signalText = (row) => {
   const parts = [];
+  if (row.walkover) parts.push("W/O");
+  if (row.live_score) parts.push(row.live_score);
   if (row.surface) parts.push(row.surface);
   if (row.form) parts.push(`form ${row.form}`);
   if (row.signals) parts.push(row.signals);
@@ -84,10 +88,10 @@ export function renderContext(rows, enrich, bot) {
         (r) => `<tr>
         <td class="title-cell">${escapeHtml(r.event_title)} <span class="pill tour">${escapeHtml(r.tour)}</span></td>
         <td>${escapeHtml(r.player)}${r.rank ? ` <span class="muted">#${r.rank}</span>` : ""}${
-          r.injury ? ' <span class="pill no">news</span>' : ""
-        }</td>
+          r.walkover ? ' <span class="pill no">W/O</span>' : r.injury ? ' <span class="pill no">news</span>' : ""
+        }${r.match_state === "in" ? ' <span class="pill yes">LIVE</span>' : ""}</td>
         <td>${r.surface ? escapeHtml(r.surface) : '<span class="muted">unknown</span>'}</td>
-        <td class="muted">${escapeHtml(r.signals)}</td>
+        <td class="muted">${escapeHtml(r.live_score ? `${r.live_score} · ${r.signals}` : r.signals)}</td>
         <td class="right num">${r.form ? escapeHtml(r.form) : "—"}</td>
         <td class="right num">${r.fatigue}</td>
         <td class="right num">${fmtPct(r.model_prob, 1)}</td>

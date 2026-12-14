@@ -11,6 +11,8 @@
     { "name": "signals.js", "type": "esm", "path": "signals.js" },
     { "name": "archive.js", "type": "esm", "path": "archive.js" },
     { "name": "external.js", "type": "esm", "path": "external.js" },
+    { "name": "live_scores.js", "type": "esm", "path": "live_scores.js" },
+    { "name": "arbitrage.js", "type": "esm", "path": "arbitrage.js" },
     { "name": "model.js", "type": "esm", "path": "model.js" },
     { "name": "feed.js", "type": "esm", "path": "feed.js" },
     { "name": "settle.js", "type": "esm", "path": "settle.js" },

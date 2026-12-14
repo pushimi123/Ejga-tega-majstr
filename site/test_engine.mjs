@@ -3,8 +3,11 @@
 import { DatabaseSync } from "node:sqlite";
 import { rmSync } from "node:fs";
 import worker from "./worker.js";
+import { findArbitrageOpportunities, marketMomentum } from "./arbitrage.js";
+import { liveMatchPricing } from "./live_scores.js";
 import { quote, skillFromFutures, tierK } from "./pricing.js";
 import { evaluate } from "./model.js";
+import { skillAdjustment } from "./signals.js";
 import { exitDecision } from "./trading.js";
 
 const DB_FILE = "/tmp/site-engine-test.db";
@@ -81,6 +84,48 @@ check("evaluate rejects wide bid-ask spreads (>10c)", evaluate({ ...synthetic, b
 check("tierK scales K-factor down for Challenger and ITF", tierK("KXITFMATCH") < tierK("KXATPCHALLENGERMATCH") && tierK("KXATPCHALLENGERMATCH") < tierK("KXATPMATCH"));
 const closed = evaluate({ ...synthetic, close_time: new Date(Date.now() + 3600 * 1000).toISOString() }, 0.7, 20);
 check("evaluate rejects a market that closes in under 4h", closed === null);
+const livePlay = evaluate({ ...synthetic, match_state: "in", close_time: new Date(Date.now() + 3600 * 1000).toISOString() }, 0.7, 20);
+check("evaluate allows live in-play bets even under 4h to close", Boolean(livePlay) && livePlay.strategy === "live");
+const walkoverBlocked = evaluate({ ...synthetic, walkover: true }, 0.7, 20);
+check("evaluate blocks directional bets on walkover-flagged matches", walkoverBlocked === null);
+const latencyArb = evaluate({ ...synthetic, ask: 90, no_ask: 12, match_state: "post" }, 0.995, 20);
+check("evaluate allows post-match latency arb up to 95c", Boolean(latencyArb) && latencyArb.strategy === "latency");
+
+// Live score, walkover, and retirement pricing checks
+const liveComp = {
+  state: "in",
+  isLive: true,
+  isFinal: false,
+  isWalkover: false,
+  isRetired: false,
+  bestOf: 3,
+  detail: "2nd Set",
+  competitors: [
+    { name: "Player One", winner: false, setsWon: 1, currentGames: 4, linescores: [6, 4] },
+    { name: "Player Two", winner: false, setsWon: 0, currentGames: 2, linescores: [3, 2] },
+  ],
+};
+const liveP1 = liveMatchPricing(0.5, liveComp, "Player One");
+const liveP2 = liveMatchPricing(0.5, liveComp, "Player Two");
+check("liveMatchPricing lifts leader win prob above pre-match", liveP1.prob > 0.8 && Math.abs(liveP1.prob + liveP2.prob - 1) < 0.001, `${liveP1.prob} + ${liveP2.prob}`);
+const retComp = { ...liveComp, state: "post", isLive: false, isFinal: true, isRetired: true, competitors: [{ ...liveComp.competitors[0], winner: true }, { ...liveComp.competitors[1], winner: false }] };
+check("retired match assigns 99.5% to official winner", liveMatchPricing(0.5, retComp, "Player One").prob === 0.995);
+const woComp = { ...liveComp, state: "post", isLive: false, isFinal: true, isWalkover: true };
+check("walkover preserves pre-match prob and flags walkover", liveMatchPricing(0.55, woComp, "Player One").walkover === true && liveMatchPricing(0.55, woComp, "Player One").prob === 0.55);
+
+// Structural arbitrage & momentum & stats checks
+const arbGroups = new Map([
+  ["EV-ARB", [
+    { ticker: "M-A", event_ticker: "EV-ARB", player: "Player One", tour: "ATP", status: "active", ask: 42, no_ask: 60 },
+    { ticker: "M-B", event_ticker: "EV-ARB", player: "Player Two", tour: "ATP", status: "active", ask: 46, no_ask: 56 },
+  ]],
+]);
+const arbs = findArbitrageOpportunities(arbGroups, 20, 20);
+check("findArbitrageOpportunities detects cross-market dual_yes arb", arbs.length === 1 && arbs[0].kind === "dual_yes" && arbs[0].profit > 0, JSON.stringify(arbs[0]));
+const mom = marketMomentum({ mid: 58, prev_price: 50, bid_size: 120, ask_size: 20 }, { mid: 52 });
+check("marketMomentum scores positive steam + bid imbalance", mom.adjust > 0 && mom.priceDelta === 6, JSON.stringify(mom));
+const sig = skillAdjustment({ rank: 12, form: "WWWLW", fatigue: 2, injury: false }, null, { rank: 65 });
+check("skillAdjustment includes rank and form statistics", sig.signals.includes("rank") && sig.signals.includes("form") && sig.adjust > 0, JSON.stringify(sig));
 
 const skills = skillFromFutures([
   { player: "A", tour: "ATP", event_title: "T", mid: 30 },
@@ -196,10 +241,11 @@ check(
 check("the dashboard watchlist shows priced markets", state.watchlist.length > 0, `${state.watchlist.length} rows`);
 check("every open bet respects the edge rule", state.open_bets.every((bet) => bet.edge >= 0.07 && bet.price >= 0.1 && bet.price <= 0.85), JSON.stringify(state.open_bets.map((bet) => bet.edge)));
 check("no more than 50 open bets", state.bankroll.open_bets <= 50, String(state.bankroll.open_bets));
+const directionalBets = state.open_bets.filter((bet) => bet.strategy !== "arb");
 check(
-  "at most one bet per match",
-  new Set(state.open_bets.map((bet) => bet.event_ticker)).size === state.open_bets.length,
-  JSON.stringify(state.open_bets.map((bet) => bet.event_ticker))
+  "at most one directional bet per match",
+  new Set(directionalBets.map((bet) => bet.event_ticker)).size === directionalBets.length,
+  JSON.stringify(directionalBets.map((bet) => bet.event_ticker))
 );
 const pricedWatch = state.watchlist[0];
 if (pricedWatch) {

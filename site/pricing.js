@@ -76,9 +76,13 @@ export function quote(market) {
     no_ask: noAsk,
     last,
     mid,
+    prev_price: centsOf(market, "previous_price"),
+    bid_size: Math.round(Number(market.yes_bid_size_fp) || 0),
+    ask_size: Math.round(Number(market.yes_ask_size_fp) || 0),
     volume: Math.round(volumeOf(market)),
     open_interest: Math.round(Number(market.open_interest_fp) || 0),
     close_time: market.close_time || null,
+    match_time: market.expected_expiration_time || market.occurrence_datetime || market.close_time || null,
     // The tournament name sits in the rules text: it gives the court surface.
     tournament: tournamentFromRules(market.rules_primary || market.rules || ""),
   };

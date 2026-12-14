@@ -7,7 +7,20 @@ import { enrichStep } from "./external.js";
 import { attachModel } from "./model.js";
 import { seedElo } from "./seeding.js";
 import { settle } from "./settle.js";
-import { fitBeta, manageOpen, recordPredictions, snapshot, trade } from "./trading.js";
+import { fitBeta, manageOpen, recordPredictions, snapshot, trade, tradeArb } from "./trading.js";
+
+async function recordTicks(env, data, stamp) {
+  const rows = (data.matches || []).filter((r) => r.ticker && r.mid !== null && r.mid !== undefined);
+  for (let start = 0; start < rows.length; start += 40) {
+    const stmts = rows.slice(start, start + 40).map((r) =>
+      env.DB.prepare(
+        `INSERT INTO market_ticks(market_ticker, mid, volume, updated_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(market_ticker) DO UPDATE SET mid = excluded.mid, volume = excluded.volume, updated_at = excluded.updated_at`
+      ).bind(r.ticker, r.mid, r.volume || 0, stamp)
+    );
+    await env.DB.batch(stmts);
+  }
+}
 
 export async function runCycle(env, data, kalshi) {
   if (!env || !env.DB) return null;
@@ -54,7 +67,9 @@ export async function runCycle(env, data, kalshi) {
     await log(env, "info", `Priced ${written} open tennis market(s)`, stamp);
   }
 
-  const placed = await trade(env, data, stamp);
+  const arbPlaced = await tradeArb(env, data, stamp);
+  const placed = arbPlaced + (await trade(env, data, stamp));
+  await recordTicks(env, data, stamp);
 
   const outcomes = await one(
     env,
@@ -89,6 +104,8 @@ export async function runCycle(env, data, kalshi) {
   await setSetting(env, "surface_known", String(data.counts.surface_known || 0));
   await setSetting(env, "signal_markets", String(data.counts.signal_markets || 0));
   await setSetting(env, "form_known", String(data.counts.form_known || 0));
+  await setSetting(env, "live_matches", String(data.counts.live_matches || 0));
+  await setSetting(env, "walkovers", String(data.counts.walkovers || 0));
 
   await setSetting(env, "open_markets", String(data.counts.match_markets || 0));
   await setSetting(env, "priced_markets", String(data.counts.priced_markets || 0));

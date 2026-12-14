@@ -76,8 +76,10 @@ export function renderLive(data) {
     const body = [...byEvent.values()]
       .map((rows) => {
         const head = rows[0];
+        const liveTag = head.live_score ? ` · ${escapeHtml(head.live_score)}` : "";
+        const woTag = head.walkover ? " · Walkover flag" : "";
         return (
-          `<tr class="group"><td colspan="9">${escapeHtml(head.event_title)} · ${head.tour}${head.series ? " · " + escapeHtml(head.series) : ""} · closes ${fmtDate(head.close_time)}</td></tr>` +
+          `<tr class="group"><td colspan="9">${escapeHtml(head.event_title)} · ${head.tour}${head.series ? " · " + escapeHtml(head.series) : ""}${liveTag}${woTag} · closes ${fmtDate(head.close_time)}</td></tr>` +
           rows
             .map(
               (r) => `<tr>

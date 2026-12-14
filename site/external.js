@@ -12,6 +12,10 @@ import { getSetting, log, nowIso, one, run, setSetting } from "./db.js";
 import { applySeason, ARCHIVE, fetchText, seasonJobs } from "./archive.js";
 
 const NEWS_URL = "https://feeds.bbci.co.uk/sport/tennis/rss.xml";
+const ESPN_NEWS_URLS = [
+  "https://site.api.espn.com/apis/site/v2/sports/tennis/atp/news",
+  "https://site.api.espn.com/apis/site/v2/sports/tennis/wta/news",
+];
 
 export const SOURCES = [
   {
@@ -26,9 +30,50 @@ export const SOURCES = [
     licence: "BBC terms, headline links only",
     url: NEWS_URL,
   },
+  {
+    name: "ESPN Tennis Scoreboard & News",
+    use: "live match scores, walkovers, retirements, news",
+    licence: "ESPN public scoreboard & news feeds",
+    url: "https://site.api.espn.com/apis/site/v2/sports/tennis/atp/scoreboard",
+  },
 ];
 
-// Headlines -> injury and withdrawal flags for players in the live feed.
+const WALKOVER_RE = /\b(walkover|w\/o|withdr\w*|pull(ed|s)? out|ruled out|scratched|forfeit|will not play|won't play)\b/i;
+const HURT_RE = /\b(injur\w*|withdr\w*|pull(ed|s)? out|ruled out|out of|surgery|retir\w*|illness|fitness|doubt\w*|sidelined|crocked|walkover|forfeit)\b/i;
+
+function matchNewsArticles(articles, players) {
+  const flags = [];
+  const surnames = new Map();
+  for (const player of players) {
+    const words = (player.name || "").split(/\s+/).filter(Boolean);
+    const surname = words[words.length - 1];
+    if (!surname || surname.length < 4) continue;
+    const id = surname.toLowerCase();
+    surnames.set(id, (surnames.get(id) || 0) + 1);
+  }
+  for (const item of articles) {
+    const title = item.title || "";
+    const body = item.body || "";
+    const link = item.link || "";
+    if (!title || !HURT_RE.test(`${title} ${body}`)) continue;
+    const kind = WALKOVER_RE.test(`${title} ${body}`) ? "walkover" : "injury";
+    const haystack = `${title} ${body}`.toLowerCase();
+    for (const player of players) {
+      const name = player.name || "";
+      const words = name.split(/\s+/).filter(Boolean);
+      const surname = (words[words.length - 1] || "").toLowerCase();
+      if (!surname || surname.length < 4) continue;
+      const named = haystack.includes(name.toLowerCase());
+      const unique = (surnames.get(surname) || 0) === 1;
+      if (named || (unique && haystack.includes(surname))) {
+        flags.push({ player, headline: title, link, kind });
+      }
+    }
+  }
+  return flags;
+}
+
+// Headlines -> injury and withdrawal/walkover flags for players in the live feed.
 export function newsFlags(xml, players) {
   const items = [...String(xml).matchAll(/<item>([\s\S]*?)<\/item>/gi)].map((match) => match[1]);
   const text = (block, tag) => {
@@ -45,36 +90,12 @@ export function newsFlags(xml, players) {
       .replace(/\s+/g, " ")
       .trim();
   };
-  const hurt =
-    /\b(injur\w*|withdr\w*|pull(ed|s)? out|ruled out|out of|surgery|retir\w*|illness|fitness|doubt\w*|sidelined|crocked)\b/i;
-  const flags = [];
-  const surnames = new Map();
-  for (const player of players) {
-    const words = (player.name || "").split(/\s+/).filter(Boolean);
-    const surname = words[words.length - 1];
-    if (!surname || surname.length < 4) continue;
-    const id = surname.toLowerCase();
-    surnames.set(id, (surnames.get(id) || 0) + 1);
-  }
-  for (const item of items) {
-    const title = text(item, "title");
-    const body = text(item, "description");
-    const link = text(item, "link");
-    if (!title || !hurt.test(`${title} ${body}`)) continue;
-    const haystack = `${title} ${body}`.toLowerCase();
-    for (const player of players) {
-      const name = player.name || "";
-      const words = name.split(/\s+/).filter(Boolean);
-      const surname = (words[words.length - 1] || "").toLowerCase();
-      if (!surname || surname.length < 4) continue;
-      const named = haystack.includes(name.toLowerCase());
-      const unique = (surnames.get(surname) || 0) === 1;
-      if (named || (unique && haystack.includes(surname))) {
-        flags.push({ player, headline: title, link, kind: "injury" });
-      }
-    }
-  }
-  return flags;
+  const articles = items.map((item) => ({
+    title: text(item, "title"),
+    body: text(item, "description"),
+    link: text(item, "link"),
+  }));
+  return matchNewsArticles(articles, players);
 }
 
 async function refreshNews(env, data, stamp) {
@@ -88,14 +109,35 @@ async function refreshNews(env, data, stamp) {
     players.push({ name: row.player, tour: row.tour });
   }
   if (!players.length) return 0;
-  let xml;
+
+  const flags = [];
   try {
-    xml = await fetchText(NEWS_URL);
+    const xml = await fetchText(NEWS_URL);
+    flags.push(...newsFlags(xml, players));
   } catch (err) {
-    data.errors.push(`news: ${err.message}`);
-    return 0;
+    data.errors.push(`news bbc: ${err.message}`);
   }
-  const flags = newsFlags(xml, players);
+  await Promise.all(
+    ESPN_NEWS_URLS.map(async (url) => {
+      try {
+        const res = await fetch(url, {
+          headers: { Accept: "application/json", "User-Agent": "kalshi-tennis-board/1.4" },
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!res.ok) return;
+        const json = await res.json();
+        const articles = (json.articles || []).map((a) => ({
+          title: a.headline || "",
+          body: a.description || "",
+          link: a.links?.web?.href || "",
+        }));
+        flags.push(...matchNewsArticles(articles, players));
+      } catch (err) {
+        data.errors.push(`news espn: ${err.message}`);
+      }
+    })
+  );
+
   const statements = [];
   for (const flag of flags) {
     statements.push(

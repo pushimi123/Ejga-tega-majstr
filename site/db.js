@@ -25,6 +25,7 @@ export const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS player_recent (player_key TEXT NOT NULL, tour TEXT NOT NULL, day TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY (player_key, tour, day))",
   "CREATE TABLE IF NOT EXISTS h2h (a_key TEXT NOT NULL, b_key TEXT NOT NULL, tour TEXT NOT NULL, a_wins INTEGER NOT NULL DEFAULT 0, b_wins INTEGER NOT NULL DEFAULT 0, updated_at TEXT, PRIMARY KEY (a_key, b_key, tour))",
   "CREATE TABLE IF NOT EXISTS player_news (player_key TEXT NOT NULL, tour TEXT NOT NULL, kind TEXT NOT NULL, headline TEXT NOT NULL, link TEXT, ts TEXT NOT NULL, PRIMARY KEY (player_key, tour, headline))",
+  "CREATE TABLE IF NOT EXISTS market_ticks (market_ticker TEXT PRIMARY KEY, mid REAL, volume REAL, updated_at TEXT)",
 ];
 
 let schemaReady = false;
@@ -55,11 +56,16 @@ export async function ensureSchema(env) {
   const statements = SCHEMA.map((text) => env.DB.prepare(text));
   statements.push(env.DB.prepare("INSERT OR IGNORE INTO settings(key, value) VALUES ('paused', '0')"));
   await env.DB.batch(statements);
-  // The seed walks older history with a page cursor; add the column on old databases.
-  try {
-    await env.DB.prepare("ALTER TABLE seed_series ADD COLUMN cursor TEXT").run();
-  } catch {
-    // The column is already there.
+  for (const ddl of [
+    "ALTER TABLE seed_series ADD COLUMN cursor TEXT",
+    "ALTER TABLE bets ADD COLUMN strategy TEXT DEFAULT 'model'",
+    "ALTER TABLE bets ADD COLUMN arb_group TEXT",
+  ]) {
+    try {
+      await env.DB.prepare(ddl).run();
+    } catch {
+      // The column is already there.
+    }
   }
   schemaReady = true;
 }
