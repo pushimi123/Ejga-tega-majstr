@@ -17,7 +17,7 @@ export const MAX_PRICE = envNum("MAX_PRICE", 0.85);
 export const KELLY_FRACTION = envNum("KELLY_FRACTION", 0.25);
 export const MAX_STAKE_FRACTION = envNum("MAX_STAKE_FRACTION", 0.05);
 export const MIN_STAKE = 0.5;
-export const MAX_OPEN_BETS = envNum("MAX_OPEN_BETS", 5);
+export const MAX_OPEN_BETS = envNum("MAX_OPEN_BETS", 50);
 export const MIN_MINUTES_TO_CLOSE = envNum("MIN_MINUTES_TO_CLOSE", 240);
 export const MIN_VOLUME_CONTRACTS = 1;
 

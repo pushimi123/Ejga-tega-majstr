@@ -192,7 +192,7 @@ check(
 );
 check("the dashboard watchlist shows priced markets", state.watchlist.length > 0, `${state.watchlist.length} rows`);
 check("every open bet respects the edge rule", state.open_bets.every((bet) => bet.edge >= 0.07 && bet.price >= 0.1 && bet.price <= 0.85), JSON.stringify(state.open_bets.map((bet) => bet.edge)));
-check("no more than 5 open bets", state.bankroll.open_bets <= 5, String(state.bankroll.open_bets));
+check("no more than 50 open bets", state.bankroll.open_bets <= 50, String(state.bankroll.open_bets));
 check(
   "at most one bet per match",
   new Set(state.open_bets.map((bet) => bet.event_ticker)).size === state.open_bets.length,
