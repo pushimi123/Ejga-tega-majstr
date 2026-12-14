@@ -119,7 +119,8 @@ export function renderStatus(state) {
   const dot = live.querySelector(".dot");
   const text = $("liveText");
   const bot = state.bot;
-  const errorFresh = bot.last_error_ts && Date.now() - new Date(bot.last_error_ts).getTime() < 5 * 60 * 1000;
+  const errorFresh =
+    Boolean(bot.last_error) && bot.last_error_ts && Date.now() - new Date(bot.last_error_ts).getTime() < 5 * 60 * 1000;
   dot.className = "dot";
   if (state.paused) {
     dot.classList.add("bad");

@@ -84,6 +84,24 @@ export default {
           },
         });
       }
+      if (url.pathname === "/api" || url.pathname === "/api/") {
+        return json({
+          ...(await health(env)),
+          endpoints: [
+            "/api/health",
+            "/api/state",
+            "/api/live",
+            "/api/tick",
+            "/api/enrich",
+            "/api/pause",
+            "/api/export/bets.csv",
+            "/api/export/predictions.csv",
+          ],
+        });
+      }
+      if (url.pathname.startsWith("/api/")) {
+        return json({ error: `Unknown API endpoint: ${url.pathname}` }, 404);
+      }
       return env.ASSETS.fetch(request);
     } catch (err) {
       return json({ error: `${err.name}: ${err.message}` }, 502);

@@ -28,15 +28,26 @@ export async function getJson(path, params) {
   for (const [key, value] of Object.entries(params || {})) {
     if (value !== undefined && value !== null) url.searchParams.set(key, String(value));
   }
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (callsMade >= MAX_CALLS) throw new Error(`Too many subrequests: ${path} skipped`);
     if (callsMade > 0) await sleep(PACE_MS);
     callsMade += 1;
-    const res = await fetch(url.toString(), {
-      headers: { Accept: "application/json", "User-Agent": "kalshi-tennis-board/1.2" },
-    });
-    if (res.status === 429 && attempt === 0) {
+    let res;
+    try {
+      res = await fetch(url.toString(), {
+        headers: { Accept: "application/json", "User-Agent": "kalshi-tennis-board/1.2" },
+        signal: AbortSignal.timeout(10000),
+      });
+    } catch (err) {
+      if (attempt < 2 && callsMade < MAX_CALLS) {
+        await sleep(500 * (attempt + 1));
+        continue;
+      }
+      throw new Error(`${path} -> ${err.message}`);
+    }
+    if ((res.status === 429 || res.status >= 500) && attempt < 2 && callsMade < MAX_CALLS) {
       await res.body?.cancel();
-      await sleep(900);
+      await sleep(res.status === 429 ? 900 : 500 * (attempt + 1));
       continue;
     }
     if (!res.ok) {
@@ -45,5 +56,5 @@ export async function getJson(path, params) {
     }
     return res.json();
   }
-  throw new Error(`${path} -> HTTP 429 after retries`);
+  throw new Error(`${path} -> HTTP retry limit reached`);
 }

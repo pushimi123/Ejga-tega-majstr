@@ -66,12 +66,19 @@ const env = {
 const app = express();
 app.set("trust proxy", true);
 
+app.get("/favicon.ico", (_req, res) => res.status(204).end());
+
 app.use("/api", async (req, res, next) => {
   try {
     const origin = `${req.protocol || "http"}://${req.get("host") || "localhost:3000"}`;
+    const headers = new Headers();
+    for (const [k, v] of Object.entries(req.headers || {})) {
+      if (typeof v === "string") headers.set(k, v);
+      else if (Array.isArray(v)) headers.set(k, v.join(", "));
+    }
     const webReq = new Request(new URL(req.originalUrl, origin).toString(), {
       method: req.method,
-      headers: req.headers,
+      headers,
     });
     const webRes = await worker.fetch(webReq, env);
     res.status(webRes.status);

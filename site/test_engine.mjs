@@ -290,6 +290,12 @@ console.log(
 );
 if (state.bot.last_error) console.log("bot last_error:", state.bot.last_error);
 
+const apiRoot = await get("/api");
+const apiRootBody = await apiRoot.json();
+check("/api answers 200 JSON with endpoints", apiRoot.status === 200 && Array.isArray(apiRootBody.endpoints), String(apiRoot.status));
+const apiMissing = await get("/api/unknown");
+check("unknown /api route returns 404 JSON", apiMissing.status === 404, String(apiMissing.status));
+
 const health = await (await get("/api/health")).json();
 check("/api/health reports a fresh cycle", health.ok === true, JSON.stringify(health));
 

@@ -48,13 +48,14 @@ export async function runCycle(env, data, kalshi) {
     await setSetting(env, "seed_done", String(seed.done));
     await setSetting(env, "seed_total", String(seed.total));
     await setSetting(env, "seed_pending", String(seed.pending ?? 0));
-    // New ratings and new results change the price, so read them again now.
-    if (seededPlayers) {
-      resetContextCache();
-      await setSetting(env, "predicted_at", "0");
-    }
   } catch (err) {
     data.errors.push(`elo seed: ${err.message}`);
+  }
+  // New ratings or new results change the model probabilities; recompute before trading and storing predictions.
+  if (settled > 0 || seededPlayers > 0) {
+    resetContextCache();
+    await attachModel(env, data);
+    await setSetting(env, "predicted_at", "0");
   }
 
   // Sell on a stop or a take profit before any new bet takes the cash.
@@ -115,8 +116,9 @@ export async function runCycle(env, data, kalshi) {
   await setSetting(env, "series_checked", String(data.counts.series_total || 0));
   await setSetting(env, "rated_players", String(data.counts.rated_players || 0));
   await setSetting(env, "beta", String(model.beta));
-  await setSetting(env, "last_error", data.errors.length ? data.errors.slice(0, 3).join(" · ") : "");
-  if (data.errors.length) await setSetting(env, "last_error_ts", stamp);
+  const apiErrors = (data.errors || []).filter((e) => !/^(news |espn |archive |extra data:)/i.test(e));
+  await setSetting(env, "last_error", apiErrors.length ? apiErrors.slice(0, 3).join(" · ") : "");
+  await setSetting(env, "last_error_ts", apiErrors.length ? stamp : "");
 
   return { placed, settled, sold: exits.sold, enrich };
 }
