@@ -93,12 +93,30 @@ async function updateElo(env, eventTicker, markets, stamp) {
 
 export async function settle(env, kalshi, data, stamp) {
   const openBets = await all(env, "SELECT * FROM bets WHERE status = 'open'");
+  const openEvents = new Set((data?.matches || []).map((row) => row.event_ticker).filter(Boolean));
   const due = await all(
     env,
-    "SELECT DISTINCT event_ticker FROM predictions WHERE outcome IS NULL AND close_time IS NOT NULL AND close_time < ? LIMIT 12",
-    [stamp]
+    `SELECT DISTINCT event_ticker FROM predictions
+     WHERE outcome IS NULL
+       AND ((match_time IS NOT NULL AND match_time < ?) OR (close_time IS NOT NULL AND close_time < ?))
+     LIMIT 20`,
+    [stamp, stamp]
   );
-  const events = [...new Set([...openBets.map((bet) => bet.event_ticker), ...due.map((row) => row.event_ticker)])]
+  // Also catch finished matches whose event left the open Kalshi feed before close_time.
+  const unresolved = await all(
+    env,
+    "SELECT DISTINCT event_ticker FROM predictions WHERE outcome IS NULL LIMIT 40"
+  );
+  const vanished = unresolved
+    .map((row) => row.event_ticker)
+    .filter((ticker) => ticker && !openEvents.has(ticker));
+  const events = [
+    ...new Set([
+      ...openBets.map((bet) => bet.event_ticker),
+      ...vanished,
+      ...due.map((row) => row.event_ticker),
+    ]),
+  ]
     .filter(Boolean)
     .slice(0, MAX_SETTLE_EVENTS);
 

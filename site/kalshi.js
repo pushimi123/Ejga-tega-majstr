@@ -7,8 +7,8 @@ export const BASE =
   KALSHI_ENV === "demo"
     ? "https://external-api.demo.kalshi.co/trade-api/v2"
     : "https://external-api.kalshi.com/trade-api/v2";
-export const MAX_CALLS = 19;
-const PACE_MS = 300;
+export const MAX_CALLS = 35;
+const PACE_MS = 120;
 
 let callsMade = 0;
 

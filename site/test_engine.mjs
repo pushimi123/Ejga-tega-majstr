@@ -3,6 +3,8 @@
 import { DatabaseSync } from "node:sqlite";
 import { rmSync } from "node:fs";
 import worker from "./worker.js";
+import { BOT_POLL_SECONDS, PREDICT_SECONDS } from "./config.js";
+import { surfaceFor } from "./context.js";
 import { findArbitrageOpportunities, findHedgeOpportunities, marketMomentum } from "./arbitrage.js";
 import { liveMatchPricing } from "./live_scores.js";
 import { quote, skillFromFutures, tierK } from "./pricing.js";
@@ -177,8 +179,43 @@ check(
   stopped.sell === true && stopped.reason === "stop loss" && stopped.ret <= -0.4,
   JSON.stringify(stopped)
 );
+const wideSpreadHold = exitDecision(position, { bid: 12, ask: 60, mid: 36 }, 0.35);
+check(
+  "stop loss skips illiquid wide-spread bid drops when mid is healthy",
+  wideSpreadHold.sell === false,
+  JSON.stringify(wideSpreadHold)
+);
 const noSide = exitDecision({ side: "no", price: 0.4, contracts: 5, cost: 2, fee: 0 }, { bid: 55, ask: 60 }, 0.25);
 check("a NO position exits at the NO bid", noSide.cents === 40, String(noSide.cents));
+check("15-second refresh cadence is active", BOT_POLL_SECONDS === 15 && PREDICT_SECONDS <= 15);
+check(
+  "tournament surface detection covers Challenger/ITF stops",
+  surfaceFor("2026 ATP Challenger Blumenau") === "Clay" && surfaceFor("2026 WTA Challenger Limoges") === "Hard"
+);
+const oneSidedSig = skillAdjustment({ rank: 85, rest_days: 60, surface: "Hard", height: 195 }, null, { height: 180 });
+check(
+  "skillAdjustment captures one-sided rank, rest layoff, and fast-surface height",
+  oneSidedSig.signals.includes("rank") && oneSidedSig.signals.includes("rest") && oneSidedSig.signals.includes("serve"),
+  JSON.stringify(oneSidedSig)
+);
+const clinchComp = {
+  ...liveComp,
+  competitors: [
+    { name: "Player One", winner: false, setsWon: 0, currentGames: 5, linescores: [5] },
+    { name: "Player Two", winner: false, setsWon: 0, currentGames: 2, linescores: [2] },
+  ],
+};
+const earlyComp = {
+  ...liveComp,
+  competitors: [
+    { name: "Player One", winner: false, setsWon: 0, currentGames: 2, linescores: [2] },
+    { name: "Player Two", winner: false, setsWon: 0, currentGames: 0, linescores: [0] },
+  ],
+};
+check(
+  "live set DP weights 5-2 set clinch higher than 2-0",
+  liveMatchPricing(0.5, clinchComp, "Player One").prob > liveMatchPricing(0.5, earlyComp, "Player One").prob
+);
 
 // --------------------------------------------------------------- live checks
 // Warm a few real cycles first: the engine seeds Elo from settled results before

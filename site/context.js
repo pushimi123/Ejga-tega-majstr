@@ -1,7 +1,17 @@
 // The tournament side of the extra data: court surface, and the player key the
 // store uses. Kept small so the news and archive modules stay separate.
 
-export const key = (name) => (name || "").toLowerCase().replace(/\./g, "").split(/\s+/).filter(Boolean).join(" ");
+export const key = (name) =>
+  (name || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/['’.\-]/g, " ")
+    .split(/\s+/)
+    .filter(Boolean)
+    .join(" ");
+
+export const legacyKey = (name) => (name || "").toLowerCase().replace(/\./g, "").split(/\s+/).filter(Boolean).join(" ");
 
 // Tournament surfaces that do not change from year to year.
 export const SURFACE_WORDS = [
@@ -38,6 +48,20 @@ export const SURFACE_WORDS = [
   ["warsaw", "Clay"],
   ["lausanne", "Clay"],
   ["houston", "Clay"],
+  ["blumenau", "Clay"],
+  ["la paz", "Clay"],
+  ["mogi das cruzes", "Clay"],
+  ["punta cana", "Clay"],
+  ["lima", "Clay"],
+  ["guayaquil", "Clay"],
+  ["bogota", "Clay"],
+  ["cali", "Clay"],
+  ["medellin", "Clay"],
+  ["campinas", "Clay"],
+  ["curitiba", "Clay"],
+  ["florianopolis", "Clay"],
+  ["porto alegre", "Clay"],
+  ["asuncion", "Clay"],
   ["wimbledon", "Grass"],
   ["queens", "Grass"],
   ["queen's", "Grass"],
@@ -97,6 +121,15 @@ export const SURFACE_WORDS = [
   ["florence", "Hard"],
   ["naples", "Hard"],
   ["gijon", "Hard"],
+  ["tauranga", "Hard"],
+  ["guanzate", "Hard"],
+  ["hua hin", "Hard"],
+  ["limoges", "Hard"],
+  ["nonthaburi", "Hard"],
+  ["monastir", "Hard"],
+  ["sharm el sheikh", "Hard"],
+  ["canberra", "Hard"],
+  ["noumea", "Hard"],
   ["davis cup", "Hard"],
   ["united cup", "Hard"],
   ["laver cup", "Hard"],
@@ -134,10 +167,14 @@ const SURFACE_MATCHERS = SURFACE_WORDS.map(([word, surface]) => [
   surface,
 ]);
 
-// Surface from the known-name list, then from the imported tournament table.
+// Surface from explicit mention, known-name list, then the imported tournament table.
 export function surfaceFor(tournament, table) {
   const text = (tournament || "").toLowerCase();
   if (!text) return null;
+  if (/\bclay\b/.test(text)) return "Clay";
+  if (/\bgrass\b/.test(text)) return "Grass";
+  if (/\bhard(?:\s*court)?\b/.test(text)) return "Hard";
+  if (/\bcarpet\b/.test(text)) return "Carpet";
   for (const [matcher, surface] of SURFACE_MATCHERS) {
     if (matcher.test(text)) return surface;
   }

@@ -57,7 +57,7 @@ class D1 {
 
 const env = {
   DB: new D1(dbPath),
-  FEED_CACHE_MS: Number(process.env.FEED_CACHE_MS ?? 20000),
+  FEED_CACHE_MS: 10000,
   ASSETS: {
     fetch: async () => new Response("Not Found", { status: 404 }),
   },

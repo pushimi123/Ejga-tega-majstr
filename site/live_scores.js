@@ -6,7 +6,7 @@ const SCOREBOARD_URLS = {
   ATP: "https://site.api.espn.com/apis/site/v2/sports/tennis/atp/scoreboard",
   WTA: "https://site.api.espn.com/apis/site/v2/sports/tennis/wta/scoreboard",
 };
-const CACHE_MS = 30 * 1000;
+const CACHE_MS = 12 * 1000;
 const TIMEOUT_MS = 8000;
 
 let cache = { ts: 0, byTour: { ATP: [], WTA: [] }, errors: [] };
@@ -126,6 +126,22 @@ export function findLiveMatch(playerA, playerB, tour, scoreboards) {
   return null;
 }
 
+// Exact game-by-game Markov set win probability from (gA, gB), preserving A/B symmetry.
+function setProbFromGames(gA, gB, pGame, pTiebreak) {
+  const memo = new Map();
+  const solve = (a, b) => {
+    if ((a >= 6 && a - b >= 2) || a >= 7) return 1;
+    if ((b >= 6 && b - a >= 2) || b >= 7) return 0;
+    if (a === 6 && b === 6) return pTiebreak;
+    const key = `${a}|${b}`;
+    if (memo.has(key)) return memo.get(key);
+    const val = pGame * solve(a + 1, b) + (1 - pGame) * solve(a, b + 1);
+    memo.set(key, val);
+    return val;
+  };
+  return solve(Math.max(0, Math.min(7, gA)), Math.max(0, Math.min(7, gB)));
+}
+
 // Live tennis set/match win probability via dynamic programming over remaining sets.
 function matchProbFromSets(setsNeeded, setsA, setsB, pCurrentSet, pFutureSet) {
   const memo = new Map();
@@ -176,9 +192,8 @@ export function liveMatchPricing(preProb, comp, playerName) {
     return { prob: preProb, state: comp.state, score: comp.detail || "Scheduled", walkover: false, retired: false, momentum: 0 };
   }
 
-  // Live in-play pricing: combine pre-match skill with live set/game score + recent-set momentum.
+  // Live in-play pricing: combine pre-match skill with exact game-by-game DP + recent-set momentum.
   const baseLogit = logit(preProb);
-  const pFutureSet = sigmoid(0.72 * baseLogit);
   const completedSets = Math.min(me.linescores.length, opp.linescores.length) - (me.setsWon + opp.setsWon < comp.bestOf ? 1 : 0);
   let lastSetMargin = 0;
   if (completedSets >= 1 && me.linescores[completedSets - 1] !== undefined) {
@@ -186,7 +201,10 @@ export function liveMatchPricing(preProb, comp, playerName) {
   }
   const gameLead = me.currentGames - opp.currentGames;
   const inMatchMomentum = Math.max(-0.35, Math.min(0.35, 0.06 * lastSetMargin + 0.08 * gameLead));
-  const pCurrentSet = sigmoid(logit(pFutureSet) + 0.55 * gameLead + 0.25 * inMatchMomentum);
+  const pFutureSet = sigmoid(0.75 * baseLogit + 0.25 * (0.06 * lastSetMargin));
+  const pGame = sigmoid(0.33 * logit(pFutureSet) + 0.14 * inMatchMomentum);
+  const pTiebreak = sigmoid(1.05 * logit(pFutureSet) + 0.35 * inMatchMomentum);
+  const pCurrentSet = setProbFromGames(me.currentGames, opp.currentGames, pGame, pTiebreak);
   const setsNeeded = Math.ceil(comp.bestOf / 2);
   const rawLive = matchProbFromSets(setsNeeded, me.setsWon, opp.setsWon, pCurrentSet, pFutureSet);
   const prob = Math.min(0.99, Math.max(0.01, Math.round(rawLive * 1e6) / 1e6));

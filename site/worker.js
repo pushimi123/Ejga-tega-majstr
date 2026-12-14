@@ -10,7 +10,7 @@ import { runCycle } from "./engine.js";
 import { attachModel } from "./model.js";
 import { buildState, exportCsv, health, setPaused } from "./state.js";
 
-const FEED_CACHE_MS = 20 * 1000;
+const FEED_CACHE_MS = 10 * 1000;
 
 // One feed for both routes: a dashboard load calls /api/state and /api/live together.
 let feedCache = { ts: 0, data: null };

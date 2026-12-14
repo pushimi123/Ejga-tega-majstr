@@ -14,9 +14,23 @@ async function recordTicks(env, data, stamp) {
   for (let start = 0; start < rows.length; start += 40) {
     const stmts = rows.slice(start, start + 40).map((r) =>
       env.DB.prepare(
-        `INSERT INTO market_ticks(market_ticker, mid, volume, updated_at) VALUES (?, ?, ?, ?)
-         ON CONFLICT(market_ticker) DO UPDATE SET mid = excluded.mid, volume = excluded.volume, updated_at = excluded.updated_at`
-      ).bind(r.ticker, r.mid, r.volume || 0, stamp)
+        `INSERT INTO market_ticks(market_ticker, mid, volume, updated_at, anchor_mid, anchor_ts)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(market_ticker) DO UPDATE SET
+           mid = excluded.mid,
+           volume = excluded.volume,
+           updated_at = excluded.updated_at,
+           anchor_mid = CASE
+             WHEN market_ticks.anchor_ts IS NULL OR (strftime('%s', excluded.updated_at) - strftime('%s', market_ticks.anchor_ts)) >= 180
+             THEN market_ticks.mid
+             ELSE market_ticks.anchor_mid
+           END,
+           anchor_ts = CASE
+             WHEN market_ticks.anchor_ts IS NULL OR (strftime('%s', excluded.updated_at) - strftime('%s', market_ticks.anchor_ts)) >= 180
+             THEN excluded.updated_at
+             ELSE market_ticks.anchor_ts
+           END`
+      ).bind(r.ticker, r.mid, r.volume || 0, stamp, r.mid, stamp)
     );
     await env.DB.batch(stmts);
   }
@@ -65,7 +79,11 @@ export async function runCycle(env, data, kalshi) {
   if (now - publishedAt >= PREDICT_SECONDS) {
     const written = await recordPredictions(env, data, stamp);
     await setSetting(env, "predicted_at", String(now));
-    await log(env, "info", `Priced ${written} open tennis market(s)`, stamp);
+    const lastPriceLog = Number(await getSetting(env, "price_log_ts", "0")) || 0;
+    if (written > 0 && now - lastPriceLog >= 300) {
+      await log(env, "info", `Priced ${written} open tennis market(s)`, stamp);
+      await setSetting(env, "price_log_ts", String(now));
+    }
   }
 
   const arbPlaced = await tradeArb(env, data, stamp);

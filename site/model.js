@@ -87,7 +87,7 @@ export async function attachModel(env, data) {
     env.DB ? loadElo(env) : new Map(),
     env.DB ? loadSurfaceElo(env) : new Map(),
     env.DB ? loadContext(env) : null,
-    env.DB ? all(env, "SELECT market_ticker, mid, volume, updated_at FROM market_ticks") : [],
+    env.DB ? all(env, "SELECT market_ticker, mid, anchor_mid, volume, updated_at FROM market_ticks") : [],
     getScoreboards().catch(() => ({ byTour: { ATP: [], WTA: [] }, errors: [] })),
   ]);
   if (scoreboards.errors && scoreboards.errors.length && data.errors) {
@@ -114,6 +114,7 @@ export async function attachModel(env, data) {
       const oppRow = rows.find((r) => r.player && r.player !== row.player);
       const opponent = oppRow ? oppRow.player : names.find((name) => name !== row.player);
       if (!row.player || !opponent) continue;
+      row.opponent = opponent;
       row.surface = surface;
       row.tournament = tournament;
       const skillA = skillFor(futures.skills, elo, row.player, row.tour, surface, surfaceElo);
@@ -154,16 +155,18 @@ export async function attachModel(env, data) {
 
       let preProb = rawPreProb;
       if (mktPrior !== null) {
+        const sameSide = (eloDiffProb - 0.5) * (mktPrior - 0.5) >= 0;
         if (kalshiLive && !hasEspnScore) {
-          // Match is in play without an ESPN scoreboard: anchor to live market price + live orderbook/steam momentum.
-          preProb = sigmoid(logitProb(mktPrior) + netMom);
+          // In-play without ESPN scoreboard: heavily anchor to live price + momentum + tiny Elo confirmation if aligned.
+          const wLiveElo = sameSide ? 0.06 : 0.0;
+          const liveBase = wLiveElo * logitProb(eloDiffProb) + (1 - wLiveElo) * logitProb(mktPrior);
+          preProb = sigmoid(liveBase + netMom);
         } else {
           const matchesA = elo.get(`${playerKey(row.player)}|${row.tour}`)?.matches || 0;
           const matchesB = elo.get(`${playerKey(opponent)}|${row.tour}`)?.matches || 0;
           const minMatches = Math.min(matchesA, matchesB);
-          const matchConf = minMatches >= 4 ? Math.min(1, (minMatches - 3) / 14) : 0;
-          const sameSide = (eloDiffProb - 0.5) * (mktPrior - 0.5) >= 0;
-          const wElo = sameSide ? 0.08 + 0.16 * matchConf : 0.02 + 0.08 * matchConf;
+          const matchConf = minMatches >= 3 ? Math.min(1, (minMatches - 2) / 12) : 0;
+          const wElo = sameSide ? 0.10 + 0.18 * matchConf : 0.03 + 0.09 * matchConf;
           const baseLogit = wElo * logitProb(eloDiffProb) + (1 - wElo) * logitProb(mktPrior);
           preProb = sigmoid(baseLogit + cappedShift);
         }

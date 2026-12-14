@@ -7,8 +7,9 @@ import { feeCents } from "./pricing.js";
 // Compute short-term price & orderbook momentum from Kalshi market snapshot + rolling ticks.
 export function marketMomentum(row, prevTick) {
   let priceDelta = 0;
-  if (prevTick && prevTick.mid !== null && row.mid !== null) {
-    priceDelta = row.mid - prevTick.mid;
+  const baseline = prevTick ? (prevTick.anchor_mid ?? prevTick.mid) : null;
+  if (baseline !== null && baseline !== undefined && row.mid !== null && row.mid !== undefined) {
+    priceDelta = row.mid - baseline;
   } else if (row.prev_price !== null && row.prev_price !== undefined && row.mid !== null) {
     priceDelta = row.mid - row.prev_price;
   }

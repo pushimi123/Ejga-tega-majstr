@@ -79,7 +79,7 @@ async function refresh() {
     $("liveText").textContent = "cannot reach bot";
     $("liveState").querySelector(".dot").className = "dot bad";
   } finally {
-    setTimeout(refresh, document.hidden ? 30000 : 10000);
+    setTimeout(refresh, document.hidden ? 60000 : 15000);
   }
 }
 

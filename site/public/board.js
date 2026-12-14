@@ -146,7 +146,7 @@ async function refresh() {
   } catch (err) {
     setStatus(false, `cannot reach Kalshi (${err.message})`);
   } finally {
-    setTimeout(refresh, document.hidden ? 60000 : 20000);
+    setTimeout(refresh, document.hidden ? 60000 : 15000);
   }
 }
 

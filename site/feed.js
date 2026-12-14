@@ -14,8 +14,9 @@ const PROP_WORDS = [
 ];
 const CORE_SERIES = ["KXATPMATCH", "KXWTAMATCH"];
 
-const SERIES_TTL = 120; // seconds a series snapshot stays fresh
-const FUTURES_TTL = 120;
+const ACTIVE_SERIES_TTL = 15; // active/core series refresh every 15s
+const EMPTY_SERIES_TTL = 300; // empty series re-check every 5m
+const FUTURES_TTL = 60;
 const SERIES_LIST_TTL = 6 * 3600;
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
@@ -184,13 +185,20 @@ export async function buildFeed(env) {
   data.counts.match_series = series.length;
   data.series = series.map((item) => ({ ticker: item.ticker, title: item.title || item.ticker }));
 
+  const ttlFor = (item, hit) =>
+    hit && Array.isArray(hit.value) && hit.value.length === 0 && !CORE_SERIES.includes(item.ticker)
+      ? EMPTY_SERIES_TTL
+      : ACTIVE_SERIES_TTL;
+
   const stale = series
     .map((item) => {
       const hit = snapshots.get(`series/${item.ticker}`);
-      return { item, age: hit ? stamp - hit.ts : null };
+      const ttl = ttlFor(item, hit);
+      const age = hit ? stamp - hit.ts : null;
+      return { item, age, ttl, active: Boolean(hit && Array.isArray(hit.value) && hit.value.length > 0) };
     })
-    .filter((entry) => entry.age === null || entry.age >= SERIES_TTL)
-    .sort((a, b) => (b.age ?? 1e9) - (a.age ?? 1e9))
+    .filter((entry) => entry.age === null || entry.age >= entry.ttl)
+    .sort((a, b) => Number(b.active) - Number(a.active) || (b.age ?? 1e9) - (a.age ?? 1e9))
     .slice(0, MAX_REFRESH_PER_CALL);
 
   let refreshed = 0;
@@ -218,7 +226,7 @@ export async function buildFeed(env) {
       continue;
     }
     const age = Math.max(0, stamp - hit.ts);
-    if (age < SERIES_TTL) fresh += 1;
+    if (age < ttlFor(item, hit)) fresh += 1;
     for (const market of hit.value) {
       markets.push({ ...market, _tour: tourFor(item), _series: item.ticker, _age: age });
     }

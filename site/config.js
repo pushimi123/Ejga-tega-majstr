@@ -59,8 +59,13 @@ export const CONTEXT_H2H_WEIGHT = 0.25;
 export const CONTEXT_H2H_CAP = 0.2;
 export const CONTEXT_RANK_WEIGHT = 0.12;
 export const CONTEXT_RANK_CAP = 0.25;
+export const CONTEXT_UNRANKED_FALLBACK = 650;
 export const CONTEXT_FORM_WEIGHT = 0.35;
 export const CONTEXT_FORM_CAP = 0.22;
+export const CONTEXT_HEIGHT_WEIGHT = 0.6;
+export const CONTEXT_HEIGHT_CAP = 0.08;
+export const CONTEXT_RUST_DAYS = 45;
+export const CONTEXT_RUST_PENALTY = 0.08;
 export const CONTEXT_FATIGUE_DAYS = 14;
 export const CONTEXT_FORM_LIMIT = 10;
 export const CONTEXT_HISTORY_DAYS = 120; // recent results kept for form and fatigue
@@ -72,11 +77,11 @@ export const ENRICH_NEWS_TTL = 1800; // seconds between tennis news reads
 export const ENRICH_SEASON_TTL = 24 * 3600;
 export const ENRICH_NEWS_DAYS = 21;
 
-export const BOT_POLL_SECONDS = envNum("POLL_SECONDS", 60);
-export const CYCLE_SECONDS = 55; // one trading step per minute
-export const PREDICT_SECONDS = 600; // rewrite the prediction table at most every 10 min
-export const SNAPSHOT_SECONDS = 600;
-export const MAX_SETTLE_EVENTS = 3;
+export const BOT_POLL_SECONDS = 15;
+export const CYCLE_SECONDS = 11; // guard allows every 15s tick even after 2-3s API latency
+export const PREDICT_SECONDS = 11; // keep stored predictions synchronized every 15s cycle
+export const SNAPSHOT_SECONDS = 120;
+export const MAX_SETTLE_EVENTS = 6;
 export const LOG_KEEP = 200;
 // History seed: a few series per step, each with a few pages of settled markets,
 // so full pricing coverage arrives in minutes instead of hours.
@@ -84,5 +89,5 @@ export const SEED_PAGES = 3; // pages of 1000 settled markets per series
 export const SEED_SERIES_PER_STEP = 2;
 export const SEED_MIN_BUDGET = 3; // calls that must be left before the seed starts
 export const SEED_TTL = 7 * 24 * 3600; // reseed a series once a week
-export const MAX_REFRESH_PER_CALL = 6; // series price refreshes per step
+export const MAX_REFRESH_PER_CALL = 12; // active series price refreshes per step
 export const TICK_SECONDS = 300; // external pinger period

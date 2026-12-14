@@ -58,7 +58,13 @@ export function exitDecision(bet, row, modelProb) {
       : bet.side === "yes"
         ? round(modelProb - cents / 100, 4)
         : round(1 - modelProb - cents / 100, 4);
-  if (ret <= -STOP_LOSS_RETURN) return { sell: true, reason: "stop loss", cents, value, pnl, ret, edgeNow };
+  const spread =
+    row.ask !== null && row.ask !== undefined && row.bid !== null && row.bid !== undefined ? row.ask - row.bid : 0;
+  const midCents = row.mid !== null && row.mid !== undefined ? (bet.side === "yes" ? row.mid : 100 - row.mid) : cents;
+  const midRet = stake ? round(((Number(bet.contracts) * midCents) / 100 - stake) / stake, 4) : ret;
+  if (ret <= -STOP_LOSS_RETURN && (spread <= 25 || midRet <= -STOP_LOSS_RETURN)) {
+    return { sell: true, reason: "stop loss", cents, value, pnl, ret, edgeNow };
+  }
   if (ret >= TAKE_PROFIT_RETURN && edgeNow !== null && edgeNow < HOLD_EDGE) {
     return { sell: true, reason: "take profit", cents, value, pnl, ret, edgeNow };
   }
@@ -132,23 +138,25 @@ export async function recordPredictions(env, data, stamp) {
     const statements = chunk.map((row) =>
       env.DB.prepare(
         `INSERT INTO predictions(market_ticker, event_ticker, tour, event_title, player, opponent,
-            side_skill_diff, model_prob, market_price, close_time, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            side_skill_diff, model_prob, market_price, close_time, match_time, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(market_ticker) DO UPDATE SET
             event_title = excluded.event_title, player = excluded.player, opponent = excluded.opponent,
             side_skill_diff = excluded.side_skill_diff, model_prob = excluded.model_prob,
-            market_price = excluded.market_price, close_time = excluded.close_time, updated_at = excluded.updated_at`
+            market_price = excluded.market_price, close_time = excluded.close_time,
+            match_time = excluded.match_time, updated_at = excluded.updated_at`
       ).bind(
         row.ticker,
         row.event_ticker,
         row.tour,
         row.event_title || `${row.player} match`,
         row.player,
-        null,
+        row.opponent || null,
         row.skill_diff,
         row.model_prob,
         row.mid,
         row.close_time,
+        row.match_time || null,
         stamp
       )
     );
