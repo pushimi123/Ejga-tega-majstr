@@ -75,20 +75,22 @@ const synthetic = {
   no_ask: 58,
   mid: 46,
 };
-const bet = evaluate(synthetic, 0.7, 20);
-check("evaluate makes a YES bet when the model beats the ask", Boolean(bet) && bet.side === "yes" && bet.edge >= 0.03, JSON.stringify(bet));
-check("evaluate sizes the bet under the 3.3% cap", Boolean(bet) && bet.cost + bet.fee <= 20 * 0.033 + 0.03, bet ? `${bet.cost + bet.fee}` : "none");
+const bet = evaluate(synthetic, 0.56, 20);
+check("evaluate makes a YES bet when the model beats the ask realistically", Boolean(bet) && bet.side === "yes" && bet.edge >= 0.02 && bet.edge <= 0.16, JSON.stringify(bet));
+check("evaluate sizes the bet under the 6.0% cap", Boolean(bet) && bet.cost + bet.fee <= 20 * 0.06 + 0.03, bet ? `${bet.cost + bet.fee}` : "none");
+check("evaluate rejects pre-match longshot underdogs (<42c)", evaluate({ ...synthetic, ask: 18, no_ask: 84, mid: 18 }, 0.30, 20) === null);
+check("evaluate rejects insane pre-match model edges (>16%)", evaluate(synthetic, 0.75, 20) === null);
 check("evaluate rejects a low edge", evaluate({ ...synthetic, ask: 69 }, 0.7, 20) === null);
-check("evaluate rejects when fee erodes edge below 3c", evaluate({ ...synthetic, ask: 66 }, 0.7, 20) === null);
-check("evaluate rejects wide bid-ask spreads (>15c)", evaluate({ ...synthetic, bid: 25, ask: 45, no_ask: 70 }, 0.7, 20) === null);
+check("evaluate rejects when fee erodes edge below 2c", evaluate({ ...synthetic, ask: 67 }, 0.7, 20) === null);
+check("evaluate rejects wide bid-ask spreads (>12c)", evaluate({ ...synthetic, bid: 30, ask: 45, no_ask: 70 }, 0.56, 20) === null);
 check("tierK scales K-factor down for Challenger and ITF", tierK("KXITFMATCH") < tierK("KXATPCHALLENGERMATCH") && tierK("KXATPCHALLENGERMATCH") < tierK("KXATPMATCH"));
-const closed = evaluate({ ...synthetic, close_time: new Date(Date.now() + 15 * 60 * 1000).toISOString() }, 0.7, 20);
+const closed = evaluate({ ...synthetic, close_time: new Date(Date.now() + 15 * 60 * 1000).toISOString() }, 0.56, 20);
 check("evaluate rejects a market that closes in under 30m", closed === null);
-const preMatch1h = evaluate({ ...synthetic, close_time: new Date(Date.now() + 60 * 60 * 1000).toISOString() }, 0.7, 20);
+const preMatch1h = evaluate({ ...synthetic, close_time: new Date(Date.now() + 60 * 60 * 1000).toISOString() }, 0.56, 20);
 check("evaluate allows pre-match bets 1h before close", Boolean(preMatch1h));
 const livePlay = evaluate({ ...synthetic, match_state: "in", close_time: new Date(Date.now() + 15 * 60 * 1000).toISOString() }, 0.7, 20);
 check("evaluate allows live in-play bets even under 30m to close", Boolean(livePlay) && livePlay.strategy === "live");
-const walkoverBlocked = evaluate({ ...synthetic, walkover: true }, 0.7, 20);
+const walkoverBlocked = evaluate({ ...synthetic, walkover: true }, 0.56, 20);
 check("evaluate blocks directional bets on walkover-flagged matches", walkoverBlocked === null);
 const sureLock = evaluate({ ...synthetic, ask: 93, no_ask: 9 }, 0.96, 20);
 check("evaluate captures high-probability sure-lock bets up to 97c", Boolean(sureLock) && sureLock.strategy === "lock", JSON.stringify(sureLock));
@@ -261,14 +263,18 @@ check(
 );
 check("the dashboard watchlist shows priced markets", state.watchlist.length > 0, `${state.watchlist.length} rows`);
 check(
-  "every open bet respects the edge rule",
+  "every open bet respects the edge and favorite/live rules",
   state.open_bets.every((bet) => {
-    const minReq = bet.strategy === "arb" ? 0.001 : bet.strategy === "lock" || bet.strategy === "latency" ? 0.01 : 0.03;
-    return bet.edge >= minReq && bet.price >= 0.04 && bet.price <= 0.97;
+    const isModel = bet.strategy === "model";
+    const minReq = bet.strategy === "arb" ? 0.001 : bet.strategy === "lock" || bet.strategy === "latency" ? 0.01 : bet.strategy === "live" ? 0.015 : 0.02;
+    const minP = isModel ? 0.42 : 0.04;
+    const maxEdgeOk = isModel ? bet.edge <= 0.16 : true;
+    return bet.edge >= minReq && maxEdgeOk && bet.price >= minP && bet.price <= 0.97;
   }),
   JSON.stringify(state.open_bets.map((bet) => ({ strategy: bet.strategy, edge: bet.edge, price: bet.price })))
 );
 check("no more than 30 open bets", state.bankroll.open_bets <= 30, String(state.bankroll.open_bets));
+check("pre-match open bets capped at 10 to reserve slots for live/arb", state.open_bets.filter((b) => b.strategy === "model").length <= 10, String(state.open_bets.filter((b) => b.strategy === "model").length));
 const directionalBets = state.open_bets.filter((bet) => bet.strategy !== "arb");
 check(
   "at most one directional bet per match",

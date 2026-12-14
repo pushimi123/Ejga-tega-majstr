@@ -89,7 +89,14 @@ export function quote(market) {
 }
 
 export function playerKey(name) {
-  return (name || "").toLowerCase().replace(/\./g, "").split(/\s+/).filter(Boolean).join(" ");
+  return (name || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/['’.\-]/g, " ")
+    .split(/\s+/)
+    .filter(Boolean)
+    .join(" ");
 }
 
 export function sigmoid(x) {

@@ -11,14 +11,19 @@ const envNum = (name, fallback) => {
 export const KALSHI_ENV = (envVal("KALSHI_ENV") || "prod").toLowerCase();
 export const STARTING_BANKROLL = envNum("STARTING_BANKROLL", 20.0);
 
-export const MIN_EDGE = 0.03;
+export const MIN_EDGE = 0.02;
+export const MIN_LIVE_EDGE = 0.015;
+export const MAX_PREMATCH_EDGE = 0.16;
 export const MIN_PRICE = 0.04;
-export const MAX_PRICE = 0.96;
-export const KELLY_FRACTION = envNum("KELLY_FRACTION", 0.25);
-export const MAX_STAKE_FRACTION = 0.033;
+export const MIN_PREMATCH_PRICE = 0.42;
+export const MAX_PRICE = 0.92;
+export const KELLY_FRACTION = envNum("KELLY_FRACTION", 0.35);
+export const MAX_STAKE_FRACTION = 0.06;
 export const MIN_STAKE = envNum("MIN_STAKE", 0.25);
 export const MAX_OPEN_BETS = 30;
-export const MAX_SPREAD_CENTS = 15;
+export const MAX_PREMATCH_BETS = 10;
+export const LIVE_CASH_RESERVE_FRACTION = 0.45;
+export const MAX_SPREAD_CENTS = 12;
 export const MIN_ARB_EDGE = 0.001;
 export const MAX_ARB_STAKE_FRACTION = 0.08;
 export const MIN_MINUTES_TO_CLOSE = 30;

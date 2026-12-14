@@ -1,7 +1,15 @@
 // Paper trading: mark open bets, sell them on a stop or a take profit, store
 // predictions, pick bets, snapshot equity.
 import { findArbitrageOpportunities, findHedgeOpportunities } from "./arbitrage.js";
-import { BETA_DEFAULT, HOLD_EDGE, MAX_OPEN_BETS, STOP_LOSS_RETURN, TAKE_PROFIT_RETURN } from "./config.js";
+import {
+  BETA_DEFAULT,
+  HOLD_EDGE,
+  LIVE_CASH_RESERVE_FRACTION,
+  MAX_OPEN_BETS,
+  MAX_PREMATCH_BETS,
+  STOP_LOSS_RETURN,
+  TAKE_PROFIT_RETURN,
+} from "./config.js";
 import { all, cashBalance, log, realizedPnl, round, run } from "./db.js";
 import { evaluate, sigmoid } from "./model.js";
 import { feeCents } from "./pricing.js";
@@ -329,6 +337,8 @@ export async function tradeArb(env, data, stamp) {
 export async function trade(env, data, stamp) {
   const open = await openBetValue(env, data);
   if (open.count >= MAX_OPEN_BETS) return 0;
+  const openBets = await all(env, "SELECT strategy FROM bets WHERE status = 'open'");
+  let prematchCount = openBets.filter((row) => (row.strategy || "model") === "model").length;
   const usedEvents = new Set((await all(env, "SELECT DISTINCT event_ticker FROM bets")).map((row) => row.event_ticker));
   const groups = new Map();
   for (const row of data.matches || []) {
@@ -348,26 +358,37 @@ export async function trade(env, data, stamp) {
     for (const row of rows) {
       if (row.model_prob === null || row.model_prob === undefined) continue;
       const candidate = evaluate(row, row.model_prob, equity);
-      if (candidate && (!best || candidate.edge > best.edge)) best = { ...candidate, row };
+      if (candidate && (!best || (candidate.score || candidate.edge) > (best.score || best.edge))) {
+        best = { ...candidate, row };
+      }
     }
     if (best) candidates.push({ eventTicker, rows, best });
   }
-  candidates.sort((a, b) => b.best.edge - a.best.edge || (b.best.row.volume || 0) - (a.best.row.volume || 0));
+  candidates.sort(
+    (a, b) =>
+      (b.best.score || b.best.edge) - (a.best.score || a.best.edge) ||
+      (b.best.row.volume || 0) - (a.best.row.volume || 0)
+  );
 
   for (const item of candidates) {
     if (count >= MAX_OPEN_BETS) break;
     const { eventTicker, rows } = item;
     let { best } = item;
+    const strategy = best.strategy || "model";
+    const isPrematch = strategy === "model";
+    if (isPrematch && prematchCount >= MAX_PREMATCH_BETS) continue;
+
     let debit = round(best.cost + best.fee, 4);
-    if (debit > cash) {
-      const resized = evaluate(best.row, best.row.model_prob, cash);
+    const availableCash = isPrematch ? Math.max(0, round(cash - equity * LIVE_CASH_RESERVE_FRACTION, 4)) : cash;
+    if (debit > availableCash) {
+      if (isPrematch) continue;
+      const resized = evaluate(best.row, best.row.model_prob, availableCash);
       if (!resized) continue;
       best = { ...resized, row: best.row };
       debit = round(best.cost + best.fee, 4);
-      if (debit > cash) continue;
+      if (debit > availableCash) continue;
     }
     const title = rows[0].event_title || `${best.row.player} match`;
-    const strategy = best.strategy || "model";
     const inserted = await run(
       env,
       `INSERT OR IGNORE INTO bets(created_at, event_ticker, market_ticker, tour, event_title, player,
@@ -411,6 +432,7 @@ export async function trade(env, data, stamp) {
       stamp
     );
     usedEvents.add(eventTicker);
+    if (isPrematch) prematchCount += 1;
     count += 1;
     equity = round(cash + (await openBetValue(env, data)).value, 4);
     placed += 1;

@@ -8,11 +8,14 @@ import {
   ELO_SURFACE_BLEND,
   KELLY_FRACTION,
   MAX_ARB_STAKE_FRACTION,
+  MAX_PREMATCH_EDGE,
   MAX_PRICE,
   MAX_SPREAD_CENTS,
   MAX_STAKE_FRACTION,
   MIN_EDGE,
+  MIN_LIVE_EDGE,
   MIN_MINUTES_TO_CLOSE,
+  MIN_PREMATCH_PRICE,
   MIN_PRICE,
   MIN_STAKE,
   MIN_VOLUME_CONTRACTS,
@@ -25,6 +28,11 @@ import { all, getSetting, round } from "./db.js";
 import { feeCents, playerKey, predict, sigmoid, skillFromFutures } from "./pricing.js";
 
 export { sigmoid, predict };
+
+const logitProb = (p) => {
+  const c = Math.min(Math.max(p, 0.005), 0.995);
+  return Math.log(c / (1 - c));
+};
 
 export async function loadElo(env) {
   const rows = await all(env, "SELECT player_key, tour, rating, matches FROM elo");
@@ -53,9 +61,6 @@ export function skillFor(skills, elo, name, tour, surface = null, surfaceElo = n
   const futures = skills.get(key);
   const entry = elo.get(key);
   let eloSkill = null;
-  // A player below ELO_MIN_MATCHES keeps a provisional rating: the same skill
-  // gap, shrunk toward zero in proportion to the matches seen. That prices a
-  // new player without trusting one lucky result.
   if (entry && entry.matches > 0) {
     const raw = ((entry.rating - ELO_START) * Math.log(10)) / 400;
     eloSkill = raw * Math.min(1, entry.matches / ELO_MIN_MATCHES);
@@ -97,6 +102,7 @@ export async function attachModel(env, data) {
     if (!byEvent.has(key)) byEvent.set(key, []);
     byEvent.get(key).push(row);
   }
+  const nowMs = Date.now();
   for (const [, rows] of byEvent) {
     const names = [...new Set(rows.map((row) => row.player).filter(Boolean))];
     if (names.length < 2) continue;
@@ -119,16 +125,67 @@ export async function attachModel(env, data) {
       const adjustB = skillAdjustment(ctxB, h2hFor(store, opponent, row.player, row.tour), ctxA);
       const momA = marketMomentum(row, ticks.get(row.ticker));
       const momB = oppRow ? marketMomentum(oppRow, ticks.get(oppRow.ticker)) : { adjust: 0, priceDelta: 0, imbalance: 0 };
-      const strengthA = skillA + adjustA.adjust + momA.adjust;
-      const strengthB = skillB + adjustB.adjust + momB.adjust;
+      const netMom = (momA.adjust - momB.adjust) / 2;
+      const strengthA = skillA + adjustA.adjust + netMom;
+      const strengthB = skillB + adjustB.adjust - netMom;
       row.skill_diff = round(strengthA - strengthB, 6);
-      const preProb = round(predict(strengthA, strengthB, beta), 6);
+      const eloDiffProb = predict(skillA, skillB, beta);
+      const netCtx = adjustA.adjust - adjustB.adjust + netMom;
+      const cappedShift = Math.max(-0.45, Math.min(0.45, netCtx));
+      const rawPreProb = predict(strengthA, strengthB, beta);
+
+      const mktA = row.mid !== null && row.mid !== undefined && row.mid > 1 && row.mid < 99 ? Number(row.mid) / 100 : null;
+      const mktB =
+        oppRow && oppRow.mid !== null && oppRow.mid !== undefined && oppRow.mid > 1 && oppRow.mid < 99
+          ? Number(oppRow.mid) / 100
+          : null;
+      const mktPrior =
+        mktA !== null && mktB !== null
+          ? mktA / (mktA + mktB)
+          : mktA !== null
+            ? mktA
+            : mktB !== null
+              ? 1 - mktB
+              : null;
+
+      const minsToMatch = row.match_time ? (Date.parse(row.match_time) - nowMs) / 60000 : null;
+      const kalshiLive = minsToMatch !== null && Number.isFinite(minsToMatch) && minsToMatch <= 0 && minsToMatch >= -360;
+      const hasEspnScore = Boolean(comp && (comp.isLive || comp.isFinal));
+
+      let preProb = rawPreProb;
+      if (mktPrior !== null) {
+        if (kalshiLive && !hasEspnScore) {
+          // Match is in play without an ESPN scoreboard: anchor to live market price + live orderbook/steam momentum.
+          preProb = sigmoid(logitProb(mktPrior) + netMom);
+        } else {
+          const matchesA = elo.get(`${playerKey(row.player)}|${row.tour}`)?.matches || 0;
+          const matchesB = elo.get(`${playerKey(opponent)}|${row.tour}`)?.matches || 0;
+          const minMatches = Math.min(matchesA, matchesB);
+          const matchConf = minMatches >= 4 ? Math.min(1, (minMatches - 3) / 14) : 0;
+          const sameSide = (eloDiffProb - 0.5) * (mktPrior - 0.5) >= 0;
+          const wElo = sameSide ? 0.08 + 0.16 * matchConf : 0.02 + 0.08 * matchConf;
+          const baseLogit = wElo * logitProb(eloDiffProb) + (1 - wElo) * logitProb(mktPrior);
+          preProb = sigmoid(baseLogit + cappedShift);
+        }
+      }
+      preProb = round(preProb, 6);
+
       const live = liveMatchPricing(preProb, comp, row.player);
+      let finalProb = live.prob;
+      if (comp && comp.isLive && mktPrior !== null) {
+        finalProb = round(sigmoid(0.82 * logitProb(live.prob) + 0.18 * logitProb(mktPrior)), 6);
+      }
 
       row.pre_prob = preProb;
-      row.model_prob = live.prob;
+      row.model_prob = finalProb;
       row.match_state = live.state;
       row.live_score = live.score;
+      row.in_play_untracked = false;
+      if (!hasEspnScore && kalshiLive) {
+        row.match_state = "in";
+        row.live_score = "In play (Kalshi)";
+        row.in_play_untracked = true;
+      }
       row.walkover = Boolean(live.walkover || ctxA.walkover || ctxB.walkover);
       row.retired = Boolean(live.retired);
       row.momentum = momA.priceDelta;
@@ -136,11 +193,11 @@ export async function attachModel(env, data) {
 
       const signals = [...adjustA.signals];
       if (Math.abs(momA.adjust) >= 0.03) signals.push("momentum");
-      if (live.state === "in") signals.push("live");
-      else if (live.state === "post") signals.push(live.retired ? "retired" : "final");
-      if (live.walkover && !signals.includes("walkover")) signals.push("walkover");
+      if (row.match_state === "in") signals.push("live");
+      else if (row.match_state === "post") signals.push(live.retired ? "retired" : "final");
+      if (row.walkover && !signals.includes("walkover")) signals.push("walkover");
 
-      row.adj = round(adjustA.adjust + momA.adjust, 4);
+      row.adj = round(adjustA.adjust + netMom, 4);
       row.signals = signals.join(",");
       row.form = ctxA.form || null;
       row.fatigue = ctxA.fatigue || 0;
@@ -151,8 +208,6 @@ export async function attachModel(env, data) {
   }
   const eloRated = [...elo.values()].filter((entry) => entry.matches >= ELO_MIN_MATCHES).length;
   const provisional = [...elo.values()].filter((entry) => entry.matches > 0 && entry.matches < ELO_MIN_MATCHES).length;
-  // Doubles markets can never be priced from single-player ratings, so they are
-  // counted apart and do not lower the coverage figure.
   let priced = 0;
   let unrated = 0;
   let doubles = 0;
@@ -169,8 +224,6 @@ export async function attachModel(env, data) {
   data.counts.unrated_markets = unrated;
   data.counts.doubles_markets = doubles;
   data.counts.singles_markets = priced + unrated;
-  // How many of the priced markets carry extra data, so the dashboard can show
-  // the real coverage instead of a claim.
   const pricedRows = (data.matches || []).filter((row) => row.model_prob !== null && row.model_prob !== undefined);
   data.counts.surface_known = pricedRows.filter((row) => row.surface).length;
   data.counts.signal_markets = pricedRows.filter((row) => row.signals).length;
@@ -215,18 +268,23 @@ export function evaluate(row, modelProb, equity) {
     if (side === "yes" && row.bid !== undefined && (row.bid === null || ask - row.bid > MAX_SPREAD_CENTS)) continue;
     if (side === "no" && row.ask !== undefined && (row.ask === null || ask - (100 - row.ask) > MAX_SPREAD_CENTS)) continue;
     const price = ask / 100;
-    const isSureLock = prob >= 0.92;
+    const isSureLock = prob >= 0.9 && (!row.in_play_untracked || price >= 0.86);
+    if (row.in_play_untracked && !isSureLock && price < 0.5) continue;
+    const minPrice = isFinal || isSureLock ? MIN_PRICE : isLive ? 0.25 : MIN_PREMATCH_PRICE;
     const maxPrice = isFinal || isSureLock ? 0.97 : MAX_PRICE;
-    if (!(price >= MIN_PRICE && price <= maxPrice)) continue;
-    const minEdgeReq = isSureLock ? 0.01 : MIN_EDGE;
+    if (!(price >= minPrice && price <= maxPrice)) continue;
+    const minEdgeReq = isSureLock ? 0.01 : isLive ? MIN_LIVE_EDGE : MIN_EDGE;
     const unitFee = 0.07 * price * (1 - price);
     const effPrice = price + unitFee;
     if (prob - effPrice < minEdgeReq) continue;
     const kelly = effPrice < 1 ? (prob - effPrice) / (1 - effPrice) : 0;
-    const maxFrac = isFinal || isSureLock ? MAX_ARB_STAKE_FRACTION : MAX_STAKE_FRACTION;
+    const maxFrac = isFinal || isSureLock || isLive ? MAX_ARB_STAKE_FRACTION : MAX_STAKE_FRACTION;
     let stake = equity * Math.min(Math.max(kelly, 0) * KELLY_FRACTION, maxFrac);
     stake = Math.min(stake, equity);
     let contracts = price > 0 ? Math.floor(stake / price) : 1;
+    if (contracts === 0 && price > 0 && price <= equity * maxFrac) {
+      contracts = 1;
+    }
     while (contracts > 0) {
       const cost = round(contracts * price, 4);
       const fee = feeCents(ask, contracts) / 100;
@@ -238,7 +296,9 @@ export function evaluate(row, modelProb, equity) {
     const fee = round(feeCents(ask, contracts) / 100, 4);
     const edge = round(prob - (cost + fee) / contracts, 4);
     if (edge < minEdgeReq) continue;
-    if (best && edge <= best.edge) continue;
+    if (!isLive && !isFinal && !isSureLock && edge > MAX_PREMATCH_EDGE) continue;
+    const score = (isLive || isFinal || isSureLock ? 1 : 0.5) * prob * edge;
+    if (best && score <= best.score) continue;
     best = {
       side,
       price,
@@ -248,6 +308,7 @@ export function evaluate(row, modelProb, equity) {
       fee,
       model_prob: prob,
       edge,
+      score,
       kelly: round(kelly, 4),
       strategy: isFinal ? "latency" : isLive ? "live" : isSureLock ? "lock" : "model",
     };
