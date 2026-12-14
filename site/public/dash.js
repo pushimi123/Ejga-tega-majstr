@@ -70,6 +70,46 @@ function render(state) {
     notice.textContent = `Kalshi account: ${state.account.error} — paper trading continues.`;
   }
   notifyStateRendered(state);
+  if (state.bankroll && state.bankroll.total_bets > 0) {
+    backupToLocalStorage();
+  }
+}
+
+async function backupToLocalStorage() {
+  try {
+    const res = await fetch("/api/sync/export", { cache: "no-store" });
+    if (res.ok) {
+      const data = await res.json();
+      localStorage.setItem("kalshi_tennis_portfolio_backup", JSON.stringify(data));
+    }
+  } catch (e) {}
+}
+
+async function checkAndRestoreLocalBackup() {
+  try {
+    const raw = localStorage.getItem("kalshi_tennis_portfolio_backup");
+    if (!raw) return;
+    const backup = JSON.parse(raw);
+    if (!backup || !backup.summary || backup.summary.bet_count === 0) return;
+
+    const res = await fetch("/api/state", { cache: "no-store" });
+    if (!res.ok) return;
+    const state = await res.json();
+    const serverBetCount = state.bankroll?.total_bets || 0;
+
+    if (serverBetCount < backup.summary.bet_count) {
+      const restoreRes = await fetch("/api/sync/restore", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(backup),
+      });
+      if (restoreRes.ok) {
+        console.log("Restored history from browser backup.");
+      }
+    }
+  } catch (e) {
+    console.warn("Restore backup error:", e);
+  }
 }
 
 let refreshTimer = null;
@@ -127,6 +167,8 @@ initFirebaseSync({
   },
 }).catch((err) => console.warn("Cloud sync init failed:", err.message));
 
-refresh();
-refreshLive();
+checkAndRestoreLocalBackup().then(() => {
+  refresh();
+  refreshLive();
+});
 

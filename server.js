@@ -1,9 +1,10 @@
 import express from "express";
-import { mkdirSync } from "node:fs";
+import fs, { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { BOT_POLL_SECONDS } from "./site/config.js";
+import { exportSyncPayload, restoreSyncPayload } from "./site/sync.js";
 import worker from "./site/worker.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -70,7 +71,12 @@ app.get("/favicon.ico", (_req, res) => res.status(204).end());
 
 app.get("/firebase-applet-config.json", (_req, res) => {
   res.setHeader("cache-control", "no-store");
-  res.sendFile(path.join(__dirname, "firebase-applet-config.json"));
+  const configPath = path.join(__dirname, "firebase-applet-config.json");
+  if (fs.existsSync(configPath)) {
+    res.sendFile(configPath);
+  } else {
+    res.status(404).json({ error: "Firebase not configured" });
+  }
 });
 
 app.use("/api", express.raw({ type: "*/*", limit: "2mb" }), async (req, res, next) => {
@@ -106,12 +112,43 @@ app.use(express.static(path.join(__dirname, "site", "public")));
 const port = Number(process.env.PORT || 3000);
 let tickRunning = false;
 
+async function initSeedData() {
+  try {
+    const seedPath = path.join(__dirname, "site", "seed_portfolio.json");
+    if (!fs.existsSync(seedPath)) return;
+    const raw = fs.readFileSync(seedPath, "utf-8");
+    const payload = JSON.parse(raw);
+    const countRow = await env.DB.prepare("SELECT COUNT(*) AS count FROM bets").first();
+    const existingCount = countRow ? Number(countRow.count) : 0;
+    if (existingCount === 0 && payload && payload.bets && payload.bets.length > 0) {
+      console.log(`Seeding initial portfolio from seed_portfolio.json (${payload.bets.length} bets)...`);
+      await restoreSyncPayload(env, payload);
+      console.log("Seeding complete.");
+    }
+  } catch (err) {
+    console.warn("Seed portfolio warning:", err.message);
+  }
+}
+
+async function persistSeedData() {
+  try {
+    const payload = await exportSyncPayload(env);
+    if (payload && payload.bets && payload.bets.length > 0) {
+      const seedPath = path.join(__dirname, "site", "seed_portfolio.json");
+      fs.writeFileSync(seedPath, JSON.stringify(payload, null, 2));
+    }
+  } catch {
+    // Non-fatal background persistence
+  }
+}
+
 async function backgroundTick() {
   if (tickRunning) return;
   tickRunning = true;
   try {
     await worker.fetch(new Request(`http://127.0.0.1:${port}/api/tick`), env);
     await worker.fetch(new Request(`http://127.0.0.1:${port}/api/enrich`), env);
+    await persistSeedData();
   } catch (err) {
     console.warn("Background tick error:", err.message);
   } finally {
@@ -119,8 +156,9 @@ async function backgroundTick() {
   }
 }
 
-app.listen(port, "0.0.0.0", () => {
+app.listen(port, "0.0.0.0", async () => {
   console.log(`Tennis Paper Bot listening on http://0.0.0.0:${port}`);
+  await initSeedData();
   setTimeout(backgroundTick, 500);
   setInterval(backgroundTick, Math.max(15, BOT_POLL_SECONDS) * 1000);
 });
