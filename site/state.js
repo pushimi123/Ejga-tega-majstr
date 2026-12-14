@@ -110,6 +110,8 @@ export async function buildState(env, data) {
   const realized = round(await realizedPnl(env), 4);
   const wins = settledBets.filter((bet) => Number(bet.payout) > Number(bet.cost) + Number(bet.fee)).length;
   const soldCount = settledBets.filter((bet) => bet.status === "sold").length;
+  const feesRow = await one(env, "SELECT COALESCE(SUM(fee), 0) AS f FROM bets");
+  const totalFees = feesRow ? round(Number(feesRow.f), 4) : 0;
 
   const totals = await one(
     env,
@@ -194,6 +196,7 @@ export async function buildState(env, data) {
       realized,
       unrealized: round(openValue - exposure, 4),
       exposure,
+      total_fees: totalFees,
       open_bets: openRows.length,
       total_bets: totals ? Number(totals.total) : 0,
       settled_bets: settledCount,
