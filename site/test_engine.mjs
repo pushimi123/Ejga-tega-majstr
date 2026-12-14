@@ -363,6 +363,65 @@ check("the predictions CSV downloads", csv.status === 200 && text.split("\n").le
 const seededRow = env.DB.db.prepare("SELECT COUNT(*) AS n FROM settled_events").get();
 check("seeded matches are recorded in settled_events", Number(seededRow.n) > 0, `${seededRow.n} settled events`);
 
+const syncExportRes = await get("/api/sync/export");
+const syncExport = await syncExportRes.json();
+check("/api/sync/export returns portfolio arrays", syncExportRes.status === 200 && Array.isArray(syncExport.bets) && Array.isArray(syncExport.ledger));
+
+const restoreSample = {
+  bets: [
+    {
+      bet_id: "TEST_SYNC_TICKER__yes",
+      created_at: "2026-12-14T12:00:00Z",
+      event_ticker: "EV-SYNC-TEST",
+      market_ticker: "TEST-SYNC-TICKER",
+      tour: "ATP",
+      event_title: "Sync Test Match",
+      player: "Sync Player",
+      side: "yes",
+      price: 0.5,
+      contracts: 2,
+      cost: 1.0,
+      fee: 0.04,
+      model_prob: 0.6,
+      edge: 0.08,
+      status: "settled",
+      payout: 2.0,
+      pnl: 0.96,
+      settled_at: "2026-12-14T14:00:00Z",
+      strategy: "model",
+    },
+  ],
+  ledger: [
+    { ts: "2026-12-14T12:00:00Z", kind: "bet", amount: -1.04, balance: 18.96, note: "Sync test bet" },
+    { ts: "2026-12-14T14:00:00Z", kind: "settle", amount: 2.0, balance: 20.96, note: "Sync test settle" },
+  ],
+  snapshots: [
+    { ts: "2026-12-14T14:05:00Z", cash: 20.96, equity: 20.96, open_exposure: 0, realized: 0.96 },
+  ],
+  predictions: [],
+};
+const restoreRes1 = await get("/api/sync/restore", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify(restoreSample),
+});
+const restore1 = await restoreRes1.json();
+const restoreRes2 = await get("/api/sync/restore", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify(restoreSample),
+});
+const restore2 = await restoreRes2.json();
+check(
+  "/api/sync/restore merges cloud state idempotently without duplicating",
+  restoreRes1.status === 200 && restore1.bets_added === 1 && restore2.bets_added === 0 && restore2.snapshots_added === 0,
+  `${JSON.stringify(restore1)} / ${JSON.stringify(restore2)}`
+);
+
+const surfRes = await get("/api/performance/surface");
+const surfJson = await surfRes.json();
+check("/api/performance/surface returns points and summary", surfRes.status === 200 && Array.isArray(surfJson.points) && surfJson.summary);
+
 const board = await get("/board.html");
 check("board.html is served from the assets", board.status === 200, String(board.status));
 

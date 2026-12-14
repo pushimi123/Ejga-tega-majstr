@@ -3,6 +3,7 @@ import { $, fmtEdge, fmtMoney, fmtPct, fmtSigned, trendClass } from "./dash-form
 import { renderCalibration, renderChart } from "./dash-charts.js";
 import { renderContext, renderHistory, renderLog, renderOpenBets, renderWatchlist } from "./dash-tables.js";
 import { refreshLive, renderStatus } from "./dash-live.js";
+import { initFirebaseSync, isCloudSignedIn, notifyStateRendered, signInCloud, signOutCloud } from "./firebase-sync.js";
 
 function render(state) {
   const bank = state.bankroll;
@@ -68,9 +69,16 @@ function render(state) {
   if (state.account && state.account.error) {
     notice.textContent = `Kalshi account: ${state.account.error} — paper trading continues.`;
   }
+  notifyStateRendered(state);
 }
 
+let refreshTimer = null;
+
 async function refresh() {
+  if (refreshTimer) {
+    clearTimeout(refreshTimer);
+    refreshTimer = null;
+  }
   try {
     const res = await fetch("/api/state", { cache: "no-store" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -79,7 +87,7 @@ async function refresh() {
     $("liveText").textContent = "cannot reach bot";
     $("liveState").querySelector(".dot").className = "dot bad";
   } finally {
-    setTimeout(refresh, document.hidden ? 60000 : 15000);
+    refreshTimer = setTimeout(refresh, document.hidden ? 60000 : 15000);
   }
 }
 
@@ -89,5 +97,36 @@ $("pauseBtn").addEventListener("click", async () => {
   refresh();
 });
 
+const authBtn = $("authBtn");
+if (authBtn) {
+  authBtn.addEventListener("click", async () => {
+    try {
+      if (isCloudSignedIn()) {
+        await signOutCloud();
+      } else {
+        await signInCloud();
+      }
+    } catch (err) {
+      authBtn.title = err.message || "Sign-in failed";
+    }
+  });
+}
+
+initFirebaseSync({
+  onRemoteUpdate: () => refresh(),
+  onAuthStatus: ({ signedIn, syncing, error, user }) => {
+    if (!authBtn) return;
+    if (!signedIn) {
+      authBtn.textContent = "Cloud sign-in";
+      authBtn.title = "Sign in with Google to save bets and sync across Preview & Published site";
+      return;
+    }
+    const label = (user?.displayName || user?.email || "Synced").split(" ")[0];
+    authBtn.textContent = syncing ? "Syncing…" : error ? "Sync retry" : `Synced · ${label}`;
+    authBtn.title = error ? `Cloud sync error: ${error}` : `Signed in as ${user?.email || "Google user"} (click to sign out)`;
+  },
+}).catch((err) => console.warn("Cloud sync init failed:", err.message));
+
 refresh();
 refreshLive();
+

@@ -226,8 +226,8 @@ export async function tradeArb(env, data, stamp) {
     const inserted = await run(
       env,
       `INSERT OR IGNORE INTO bets(created_at, event_ticker, market_ticker, tour, event_title, player,
-          side, price, contracts, cost, fee, model_prob, edge, status, strategy, arb_group)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 'arb', ?)`,
+          side, price, contracts, cost, fee, model_prob, edge, status, strategy, arb_group, surface)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 'arb', ?, ?)`,
       [
         stamp,
         h.bet.event_ticker,
@@ -243,6 +243,7 @@ export async function tradeArb(env, data, stamp) {
         h.row.model_prob ?? 0.5,
         h.roi,
         arbGroup,
+        h.row.surface || "Hard",
       ]
     );
     if (inserted && inserted.meta && inserted.meta.changes) {
@@ -400,8 +401,8 @@ export async function trade(env, data, stamp) {
     const inserted = await run(
       env,
       `INSERT OR IGNORE INTO bets(created_at, event_ticker, market_ticker, tour, event_title, player,
-          side, price, contracts, cost, fee, model_prob, edge, status, strategy)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)`,
+          side, price, contracts, cost, fee, model_prob, edge, status, strategy, surface)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`,
       [
         stamp,
         eventTicker,
@@ -417,6 +418,7 @@ export async function trade(env, data, stamp) {
         best.model_prob,
         best.edge,
         strategy,
+        best.row.surface || "Hard",
       ]
     );
     if (!inserted || !inserted.meta || !inserted.meta.changes) continue;

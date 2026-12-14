@@ -60,6 +60,7 @@ export async function ensureSchema(env) {
     "ALTER TABLE seed_series ADD COLUMN cursor TEXT",
     "ALTER TABLE bets ADD COLUMN strategy TEXT DEFAULT 'model'",
     "ALTER TABLE bets ADD COLUMN arb_group TEXT",
+    "ALTER TABLE bets ADD COLUMN surface TEXT DEFAULT 'Hard'",
     "ALTER TABLE predictions ADD COLUMN match_time TEXT",
     "ALTER TABLE market_ticks ADD COLUMN anchor_mid REAL",
     "ALTER TABLE market_ticks ADD COLUMN anchor_ts TEXT",

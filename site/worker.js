@@ -9,6 +9,8 @@ import { budgetLeft, getJson, resetCalls } from "./kalshi.js";
 import { runCycle } from "./engine.js";
 import { attachModel } from "./model.js";
 import { buildState, exportCsv, health, setPaused } from "./state.js";
+import { exportSyncPayload, restoreSyncPayload } from "./sync.js";
+import { getSurfacePerformance } from "./performance.js";
 
 const FEED_CACHE_MS = 10 * 1000;
 
@@ -67,6 +69,17 @@ export default {
         return json({ ...(await health(env)), enrich: summary });
       }
       if (url.pathname === "/api/state") return json(await buildState(env, await getFeed(env)));
+      if (url.pathname === "/api/performance/surface") {
+        return json(await getSurfacePerformance(env));
+      }
+      if (url.pathname === "/api/sync/export") {
+        return json(await exportSyncPayload(env, feedCache.data));
+      }
+      if (url.pathname === "/api/sync/restore") {
+        if (request.method !== "POST") return json({ error: "POST only" }, 405);
+        const body = await request.json();
+        return json(await restoreSyncPayload(env, body));
+      }
       if (url.pathname === "/api/health") return json(await health(env));
       if (url.pathname === "/api/pause") {
         if (request.method !== "POST") return json({ error: "POST only" }, 405);
@@ -94,6 +107,8 @@ export default {
             "/api/tick",
             "/api/enrich",
             "/api/pause",
+            "/api/sync/export",
+            "/api/sync/restore",
             "/api/export/bets.csv",
             "/api/export/predictions.csv",
           ],

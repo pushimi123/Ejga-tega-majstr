@@ -68,7 +68,12 @@ app.set("trust proxy", true);
 
 app.get("/favicon.ico", (_req, res) => res.status(204).end());
 
-app.use("/api", async (req, res, next) => {
+app.get("/firebase-applet-config.json", (_req, res) => {
+  res.setHeader("cache-control", "no-store");
+  res.sendFile(path.join(__dirname, "firebase-applet-config.json"));
+});
+
+app.use("/api", express.raw({ type: "*/*", limit: "2mb" }), async (req, res, next) => {
   try {
     const origin = `${req.protocol || "http"}://${req.get("host") || "localhost:3000"}`;
     const headers = new Headers();
@@ -76,9 +81,11 @@ app.use("/api", async (req, res, next) => {
       if (typeof v === "string") headers.set(k, v);
       else if (Array.isArray(v)) headers.set(k, v.join(", "));
     }
+    const hasBody = req.method !== "GET" && req.method !== "HEAD" && Buffer.isBuffer(req.body) && req.body.length > 0;
     const webReq = new Request(new URL(req.originalUrl, origin).toString(), {
       method: req.method,
       headers,
+      body: hasBody ? req.body : undefined,
     });
     const webRes = await worker.fetch(webReq, env);
     res.status(webRes.status);

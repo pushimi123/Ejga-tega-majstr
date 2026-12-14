@@ -53,19 +53,23 @@ function renderMatches(data) {
 
   const byEvent = new Map();
   for (const row of rows) {
-    const key = `${row.tour}|${row.series}|${row.close_time}`;
+    const key = row.event_ticker || `${row.event_title || ""}|${row.tour}|${row.series}|${row.close_time}`;
     const list = byEvent.get(key) || [];
     if (!list.some((item) => item.ticker === row.ticker)) list.push(row);
     byEvent.set(key, list);
   }
 
+  const pct = (value) => (value === null || value === undefined ? "—" : `${(Number(value) * 100).toFixed(1)}%`);
+
   const body = [...byEvent.values()]
     .map((group) => {
       const head = group[0];
-      const names = group.map((row) => row.player).filter(Boolean).slice(0, 2).join(" vs ");
+      const names = head.event_title || group.map((row) => row.player).filter(Boolean).slice(0, 2).join(" vs ");
+      const liveTag = head.live_score ? ` · ${escapeHtml(head.live_score)}` : "";
+      const woTag = head.walkover ? " · Walkover flag" : "";
       return (
-        `<tr class="group"><td colspan="8">${escapeHtml(names || "match")} · ${escapeHtml(head.tour)}` +
-        `${head.series ? " · " + escapeHtml(head.series) : ""} · closes ${fmtDate(head.close_time)}</td></tr>` +
+        `<tr class="group"><td colspan="9">${escapeHtml(names || "match")} · ${escapeHtml(head.tour)}` +
+        `${head.series ? " · " + escapeHtml(head.series) : ""}${liveTag}${woTag} · closes ${fmtDate(head.close_time)}</td></tr>` +
         group
           .map(
             (row) => `<tr>
@@ -76,6 +80,7 @@ function renderMatches(data) {
             <td class="right num">${cents(row.last)}</td>
             <td class="right num">${count(row.volume)}</td>
             <td class="right num">${count(row.open_interest)}</td>
+            <td class="right num">${pct(row.model_prob)}</td>
             <td class="muted">${timeUntil(row.close_time)}</td>
           </tr>`
           )
@@ -84,7 +89,7 @@ function renderMatches(data) {
     })
     .join("");
 
-  table.innerHTML = `<thead><tr><th>Player</th><th class="right">Bid</th><th class="right">Ask</th><th class="right">Mid</th><th class="right">Last</th><th class="right">Volume</th><th class="right">Open interest</th><th>Closes in</th></tr></thead><tbody>${body}</tbody>`;
+  table.innerHTML = `<thead><tr><th>Player</th><th class="right">Bid</th><th class="right">Ask</th><th class="right">Mid</th><th class="right">Last</th><th class="right">Volume</th><th class="right">Open interest</th><th class="right">Model</th><th>Closes in</th></tr></thead><tbody>${body}</tbody>`;
 }
 
 function renderFutures(data) {
